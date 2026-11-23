@@ -59,3 +59,76 @@ Not tested, because it needs the cluster: the Sisyphus graph of the recipe, the 
 - `base-ls-muon-packed-graphc`: his run was on 4 GPUs. I only removed the multi-GPU option, nothing is tuned.
   Partial RoPE is not yet combined with packed tensors.
 - Not done from his list: tuning the max number of seqs per batch.
+
+## Looped encoder
+
+Recipe: `sis_recipe/looped_transformer_oleksandr.py`. Run:
+
+```shell
+python ./sis manager recipe/looped_transformer_2026/sis_recipe/looped_transformer_oleksandr.py
+```
+
+All on the baseline `base-muon-wd63e_4-prope-drop0` via `train_aed`, only the encoder differs.
+All models apply 16 layers, so they have the same compute as the baseline: 2 prelude + 4 shared x 3 loops
++ 2 coda layers. That is 8 layers, 196M encoder params instead of 389M.
+
+| Name | What | Ported from |
+|---|---|---|
+| `loop-P2-S4x3-C2-...` | looped, aux CTC losses after every loop and on the last layer | - |
+| `...-inj` | + prelude output added again before loops 2, 3 | LARM |
+| `...-selfcond` | + CTC posteriors of the previous loop added (self-conditioned CTC) | ESPnet |
+| `...-larm` | + input injection, CTC posterior feedback, depth FiLM | LARM |
+| `...-larm-rndLoops` | + random number of loops per batch in training | Geiping et al. |
+
+With posterior feedback (`selfcond`, `larm`), all aux CTC losses share one CTC output layer, which is also used
+for the feedback. Else they have separate output layers, as in the baseline.
+
+Every model gets the two recogs of the baselines, and CTC recogs of the last epoch with 1 to 6 loops
+(`ctc-loops<N>`, config option `looped_num_loops`).
+
+New code:
+
+- `looped_encoder.py`: `LoopedConformerEncoder`, a `ConformerEncoder` with prelude layers, a looped block, coda
+  layers.
+- `looped_aed_model.py`: `looped_aed_model_def`, the baseline `aed_model_def` plus the CTC posterior feedback.
+- `looped_ctc_model.py` and `train_ctc_model` in the recipe: the same for the CTC model with aux AED decoder
+  (`ctc.py`). Not used currently, the baseline is the AED model.
+
+### Relation to other code
+
+- LARM (https://github.com/idiap/LARM): the loop is a port of `LARM.loop` with the flags of their main experiment
+  (`--learn_alpha_beta --rep_feedback_mode prev_frame --rep_feedback_separate_weights --depth_mode film
+  --init_with_clock_depth`). With no prelude and no coda layers and the same weights, it gives the same CTC logits
+  after every loop (difference 1e-7), also with other numbers of loops (`tests/test_larm_equivalence.py`, runs when
+  `LARM_REPO` points to a clone).
+- Self-conditioned CTC: as `interctc_use_conditioning` in the ESPnet Conformer encoder: the projection (with bias)
+  of the CTC posteriors is added, no scale, no shift. Not compared numerically with ESPnet.
+- Random number of loops: port of `randomized_iteration_sampler` and `iterate_forward` of Geiping et al.
+  (https://github.com/seal-rg/recurrent-pretraining). Number of loops = Poisson with a log-normal rate (sigma 0.5)
+  plus 1, gradients only through the last loops. They use mean 32 with 8 loops with gradient; here mean 3 with 3.
+  Not taken from them: the state starts from noise, and the input goes in via a linear layer on the concatenation.
+- Plain looping with prelude and coda is the setup of the Recursive-Transformer paper (2606.09357).
+  I found no code for it, also not for the folded encoders paper (2202.08474).
+
+Differences of our setup to LARM, on purpose, to stay comparable to our baseline:
+
+- The layers are our Conformer layers, with prelude and coda layers, and 3 loops instead of 12.
+- CTC loss after every loop (LARM: after every 4th), so `clock_period` is not used. It is implemented.
+- The losses are summed as in the baseline training (LARM: mean over the CTC losses), plus the AED loss.
+
+### Tested / not tested
+
+Tested on CPU with tiny dims against current RETURNN and i6_experiments (`pytest tests/`): the encoder, the number
+of loops, the feedback variants, and full train steps of the looped AED model and the looped CTC model through the
+baseline `aed_training` and `ctc_training`. Also that the recipe builds all training arguments and models.
+
+Not tested, because it needs the cluster: the Sisyphus graph of the recipe, the trainings, the recogs.
+
+### Open points
+
+- With a random number of loops, only the first loop and the last layer have an aux CTC loss, because the baseline
+  training needs the outputs of all layers with aux loss, and only those always exist.
+- The random number of loops changes the computation per batch, which might not work with `torch_cuda_graph`.
+- Not implemented: halting, per-loop LoRA, the comparison with the Flex Diffusion LM.
+- Closest related work: LARM (https://arxiv.org/abs/2606.04678), folded encoders
+  (https://arxiv.org/abs/2202.08474), self-conditioned CTC (https://arxiv.org/abs/2104.02724).
