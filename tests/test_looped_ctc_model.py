@@ -32,7 +32,7 @@ def test_looped_ctc_model_training():
             enc_build_dict=enc_build_dict(
                 num_shared_layers=2,
                 num_loops=3,
-                num_loops_train_range=(2, 3),
+                num_loops_train_mean=1.5,
                 input_injection=True,
                 posterior_feedback=True,
                 depth_film=True,
@@ -57,7 +57,7 @@ def test_looped_ctc_model_training():
         targets = rf.random_uniform([batch_dim, targets_dim], sparse_dim=target_dim, dtype="int32")
 
         losses_seen = set()
-        for _ in range(8):
+        for _ in range(12):
             rf.init_train_step_run_ctx(train_flag=True)
             ctc_training(
                 model=model, data=audio, data_spatial_dim=time_dim, targets=targets, targets_spatial_dim=targets_dim
@@ -69,12 +69,15 @@ def test_looped_ctc_model_training():
                 p.raw_tensor.grad = None
             total.backward()
             assert torch.isfinite(total)
-            assert model.feedback_proj.weight.raw_tensor.grad.abs().sum() > 0
-            assert model.encoder.layers.feedback_scale.raw_tensor.grad.abs() > 0
-            assert model.encoder.layers.input_injection_scale.raw_tensor.grad.abs() > 0
             assert model.encoder.layers.depth_film.linear2.bias.raw_tensor.grad.abs().sum() > 0
-        # 2 loops: 4 unrolled layers, so no loss on layer 6.
-        assert losses_seen == {
+            if len(model.encoder.layers) > 2:  # more than one loop
+                assert model.feedback_proj.weight.raw_tensor.grad.abs().sum() > 0
+                assert model.encoder.layers.feedback_scale.raw_tensor.grad.abs() > 0
+                assert model.encoder.layers.input_injection_scale.raw_tensor.grad.abs() > 0
+        # E.g. 2 loops: 4 unrolled layers, so no loss on layer 6.
+        assert losses_seen <= {
+            ("aed_ce", "aed_fer", "ctc", "ctc_2"),
             ("aed_ce", "aed_fer", "ctc", "ctc_2", "ctc_4"),
             ("aed_ce", "aed_fer", "ctc", "ctc_2", "ctc_4", "ctc_6"),
         }
+        assert len(losses_seen) >= 2
