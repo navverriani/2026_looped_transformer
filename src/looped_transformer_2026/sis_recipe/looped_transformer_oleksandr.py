@@ -56,10 +56,12 @@ def py():
     # depth FiLM. With the CTC loss after every loop on the same output layer. (So no clock embedding.)
     loop_larm = {**loop, "input_injection": True, "posterior_feedback": True, "depth_film": True}
     train(f"{name}-larm", looped=loop_larm, recog_num_loops=recog_num_loops, prefix=prefix)
-    # Random number of loops in training (3 on average, as before), to be able to vary it in recog.
+    # Random number of loops in training, sampled as in Geiping et al. (https://arxiv.org/abs/2502.05171),
+    # to be able to vary it in recog. 3 loops on average, as before. Gradients through the last 3 loops,
+    # so not more memory than before.
     train(
-        f"{name}-larm-rndLoops2_4",
-        looped={**loop_larm, "num_loops_train_range": (2, 4)},
+        f"{name}-larm-rndLoops",
+        looped={**loop_larm, "num_loops_train_mean": 2, "num_loops_backprop": 3},
         recog_num_loops=recog_num_loops,
         prefix=prefix,
     )
@@ -186,13 +188,14 @@ def loop_end_layers(
     num_loops: int,
     num_prelude_layers: int = 0,
     num_coda_layers: int = 0,
-    num_loops_train_range: Optional[Sequence[int]] = None,
+    num_loops_train_mean: Optional[float] = None,
     **_other,
 ) -> Sequence[int]:
     """
-    :return: for ``aux_loss_layers`` (1-based, in unrolled layers): the last layer of every loop
+    :return: for ``aux_loss_layers`` (1-based, in unrolled layers): the last layer of every loop.
+        With a random number of loops, for up to twice the usual number of loops; later loops get no aux loss.
     """
-    max_num_loops = num_loops_train_range[1] if num_loops_train_range else num_loops
+    max_num_loops = num_loops * 2 if num_loops_train_mean else num_loops
     layers = [num_prelude_layers + num_shared_layers * (i + 1) for i in range(max_num_loops)]
     if not num_coda_layers:
         layers = layers[:-1]  # that is the final output, which has the main loss
