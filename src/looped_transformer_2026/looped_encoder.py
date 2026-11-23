@@ -7,6 +7,10 @@ What happens between the loops (input injection, posterior feedback, clock embed
 follows LARM (https://arxiv.org/abs/2606.04678), ported from ``LARM.loop`` in
 https://github.com/idiap/LARM/blob/main/larm/models/models.py.
 
+The posterior feedback also has the original variant, self-conditioned CTC (https://arxiv.org/abs/2104.02724),
+as in ESPnet (``interctc_use_conditioning`` in
+https://github.com/espnet/espnet/blob/master/espnet2/asr/encoder/conformer_encoder.py).
+
 The random number of loops in training, with gradients only through the last loops,
 follows Geiping et al. (https://arxiv.org/abs/2502.05171), ported from ``randomized_iteration_sampler``
 and ``iterate_forward`` in
@@ -31,8 +35,8 @@ class LoopedConformerEncoder(ConformerEncoder):
 
     ``encoder_layer`` can be any layer, e.g. the Conformer layer or a plain Transformer layer.
 
-    ``collected_outputs`` and ``len(self.layers)`` refer to the unrolled layers,
-    so aux losses on layer N mean: after N layer applications.
+    ``collected_outputs`` and ``len(self.layers)`` refer to the unrolled layers with ``num_loops`` loops,
+    so aux losses on layer N mean: after N layer applications. See :class:`LoopedLayers`.
 
     LARM itself has no prelude and no coda layers.
     """
@@ -49,8 +53,7 @@ class LoopedConformerEncoder(ConformerEncoder):
         num_loops_train_mean: Optional[float] = None,
         num_loops_backprop: Optional[int] = None,
         input_injection: bool = False,
-        posterior_feedback: bool = False,
-        posterior_feedback_prev_frame: bool = True,
+        posterior_feedback: Optional[str] = None,
         clock_period: Optional[int] = None,
         depth_film: bool = False,
         **kwargs,
@@ -71,10 +74,10 @@ class LoopedConformerEncoder(ConformerEncoder):
         :param input_injection: add the looped block input again before every further loop,
             with a learned scale (LARM ``beta``)
         :param posterior_feedback: add a projection of the CTC posteriors of the previous loop output
-            before every further loop, with a learned scale (LARM ``alpha``).
-            Needs :attr:`LoopedLayers.feedback` to be set
+            before every further loop. Needs :func:`attach_posterior_feedback` by the model
             (the CTC output layer is part of the model, not of the encoder).
-        :param posterior_feedback_prev_frame: shift the feedback by one frame (LARM ``prev_frame``)
+            "larm": with a learned scale (LARM ``alpha``), shifted by one frame (LARM ``prev_frame``).
+            "self_cond": self-conditioned CTC as in ESPnet, i.e. just added.
         :param clock_period: add a learned embedding of (loop index modulo this) to the input of every loop.
             In LARM, this is the number of loops between two CTC losses.
         :param depth_film: scale and shift the input of every loop, depending on the relative loop index
@@ -94,7 +97,6 @@ class LoopedConformerEncoder(ConformerEncoder):
                 num_loops_backprop=num_loops_backprop,
                 input_injection=input_injection,
                 posterior_feedback=posterior_feedback,
-                posterior_feedback_prev_frame=posterior_feedback_prev_frame,
                 clock_period=clock_period,
                 depth_film=depth_film,
             ),
@@ -106,6 +108,12 @@ class LoopedLayers(rf.Module):
     """
     Replacement for :class:`rf.Sequential` over encoder layers, with a looped block in the middle.
     See :class:`LoopedConformerEncoder`.
+
+    The keys in ``collected_outputs`` are the indices of the unrolled layers with ``num_loops`` loops,
+    and ``len(self)`` is their number, also when the actual number of loops differs:
+    The coda layers always have the same keys, and the last key is always the final output.
+    With less loops, the keys of the missing loops are missing.
+    With more loops, the further loops get the keys after the last key.
     """
 
     def __init__(
@@ -118,8 +126,7 @@ class LoopedLayers(rf.Module):
         num_loops_train_mean: Optional[float] = None,
         num_loops_backprop: Optional[int] = None,
         input_injection: bool = False,
-        posterior_feedback: bool = False,
-        posterior_feedback_prev_frame: bool = True,
+        posterior_feedback: Optional[str] = None,
         clock_period: Optional[int] = None,
         depth_film: bool = False,
     ):
@@ -137,10 +144,10 @@ class LoopedLayers(rf.Module):
 
         # LARM: learn_alpha_beta, with their default initial value.
         self.input_injection_scale = rf.Parameter([], initial=0.5) if input_injection else None
+        assert posterior_feedback in (None, "larm", "self_cond")
         self.posterior_feedback = posterior_feedback
-        self.posterior_feedback_prev_frame = posterior_feedback_prev_frame
-        self.feedback_scale = rf.Parameter([], initial=0.5) if posterior_feedback else None
-        # Loop output -> same dims. To be set by the model. No module, to not have its parameters twice.
+        self.feedback_scale = rf.Parameter([], initial=0.5) if posterior_feedback == "larm" else None
+        # Loop output -> same dims. Set by attach_posterior_feedback. No module, to not have its parameters twice.
         self.feedback: Optional[Callable[[Tensor], Tensor]] = None
 
         self.clock_dim = None
@@ -150,11 +157,9 @@ class LoopedLayers(rf.Module):
             self.clock_embedding = rf.Embedding(self.clock_dim, out_dim)
         self.depth_film = DepthFiLM(out_dim) if depth_film else None
 
-        self._last_num_loops = num_loops
-
     def __len__(self) -> int:
-        """:return: number of unrolled layers, of the last call (the number of loops can vary)"""
-        return len(self.prelude) + len(self.shared) * self._last_num_loops + len(self.coda)
+        """:return: number of unrolled layers, with ``num_loops`` loops"""
+        return len(self.prelude) + len(self.shared) * self.num_loops + len(self.coda)
 
     def get_num_loops(self) -> Tuple[int, int]:
         """:return: number of loops for the current call: without gradient, with gradient"""
@@ -179,16 +184,12 @@ class LoopedLayers(rf.Module):
         """forward"""
         num_loops_no_grad, num_loops_with_grad = self.get_num_loops()
         num_loops = num_loops_no_grad + num_loops_with_grad
-        self._last_num_loops = num_loops
-        layer_idx = 0
 
-        def _layers(x_: Tensor, layers: rf.Sequential) -> Tensor:
-            nonlocal layer_idx
-            for layer in layers:
+        def _layers(x_: Tensor, layers: rf.Sequential, layer_idx: int) -> Tensor:
+            for i, layer in enumerate(layers):
                 x_ = layer(x_, spatial_dim=spatial_dim)
                 if collected_outputs is not None:
-                    collected_outputs[str(layer_idx)] = x_
-                layer_idx += 1
+                    collected_outputs[str(layer_idx + i)] = x_
             return x_
 
         def _depth_cond(x_: Tensor, loop_idx_: int) -> Tensor:
@@ -210,23 +211,56 @@ class LoopedLayers(rf.Module):
                 if self.input_injection_scale is not None:
                     x_in = x_in + self.input_injection_scale * x0
                 if self.posterior_feedback:
-                    assert self.feedback, f"{self}: posterior_feedback needs the model to set feedback"
+                    assert self.feedback, f"{self}: posterior_feedback needs attach_posterior_feedback"
                     feedback = self.feedback(x_)
-                    if self.posterior_feedback_prev_frame:
+                    if self.posterior_feedback == "larm":
                         feedback = rf.shift_right(feedback, axis=spatial_dim, pad_value=0.0)
-                    x_in = x_in + self.feedback_scale * feedback
+                        feedback = self.feedback_scale * feedback
+                    x_in = x_in + feedback
                 x_in = _depth_cond(x_in, loop_idx_ - 1)
-            return _layers(x_in, self.shared)
+            if loop_idx_ < self.num_loops:
+                layer_idx = len(self.prelude) + loop_idx_ * len(self.shared)
+            else:
+                layer_idx = len(self) + (loop_idx_ - self.num_loops) * len(self.shared)
+            return _layers(x_in, self.shared, layer_idx)
 
-        x = _layers(x, self.prelude)
+        x = _layers(x, self.prelude, 0)
         x0 = x
         with rf.stop_gradient_scope():
             for loop_idx in range(num_loops_no_grad):
                 x = _loop(x, loop_idx)
         for loop_idx in range(num_loops_no_grad, num_loops):
             x = _loop(x, loop_idx)
-        x = _layers(x, self.coda)
+        x = _layers(x, self.coda, len(self) - len(self.coda))
+        if collected_outputs is not None:
+            collected_outputs[str(len(self) - 1)] = x
         return x
+
+
+def attach_posterior_feedback(model: rf.Module, *, layers: LoopedLayers, ctc_output_layer: rf.Linear):
+    """
+    Connect the CTC output layer of the model to the loop, for ``posterior_feedback``:
+    The posteriors of the loop output, via the CTC output layer, are projected back to the encoder dim.
+    The projection becomes ``model.feedback_proj``.
+
+    "larm": projection without bias, initialized with the CTC output layer weights
+    (LARM ``rep_feedback_separate_weights``).
+    "self_cond": projection with bias (ESPnet ``conditioning_layer``).
+
+    :param model:
+    :param layers:
+    :param ctc_output_layer: encoder dim -> labels with blank. The loop outputs should be trained with it.
+    """
+    wb_target_dim = ctc_output_layer.out_dim
+    if layers.posterior_feedback == "larm":
+        proj = rf.Linear(wb_target_dim, ctc_output_layer.in_dim, with_bias=False)
+        proj.weight.initial = ctc_output_layer.weight.copy_compatible_to_dims_raw(proj.weight.dims).detach().clone()
+    elif layers.posterior_feedback == "self_cond":
+        proj = rf.Linear(wb_target_dim, ctc_output_layer.in_dim)
+    else:
+        raise ValueError(f"{layers}: invalid posterior_feedback {layers.posterior_feedback!r}")
+    model.feedback_proj = proj
+    layers.feedback = lambda x: proj(rf.softmax(ctc_output_layer(x), axis=wb_target_dim))
 
 
 class DepthFiLM(rf.Module):

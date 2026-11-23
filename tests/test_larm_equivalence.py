@@ -64,11 +64,14 @@ def test_same_as_larm_loop():
             param.add_(torch.randn_like(param) * 0.3)
     larm.eval()
 
+    loop_outputs = []
+
     class Layer(rf.Module):
         out_dim = feat_dim
 
         def __call__(self, x_: Tensor, *, spatial_dim: Dim) -> Tensor:
-            return Tensor("y", x_.dims, x_.dtype, raw_tensor=arm.block_stack(x_.raw_tensor))
+            loop_outputs.append(arm.block_stack(x_.raw_tensor))
+            return Tensor("y", x_.dims, x_.dtype, raw_tensor=loop_outputs[-1])
 
     def _feedback(x_: Tensor) -> Tensor:
         probs = torch.softmax(arm.vocab_head(x_.raw_tensor), dim=-1)
@@ -80,7 +83,7 @@ def test_same_as_larm_loop():
         num_coda_layers=0,
         num_loops=num_loops,
         input_injection=True,
-        posterior_feedback=True,
+        posterior_feedback="larm",
         clock_period=clock_period,
         depth_film=True,
     )
@@ -100,10 +103,8 @@ def test_same_as_larm_loop():
         with torch.no_grad(), global_config_ctx(Config({"looped_num_loops": num_loops_})):
             _, larm_logits, *_ = larm.loop(x, K=num_loops_)
             rf.init_train_step_run_ctx(train_flag=False)
-            outputs = {}
-            x_rf = Tensor("x", [batch_dim, time_dim, feat_dim], "float32", raw_tensor=x)
-            layers(x_rf, spatial_dim=time_dim, collected_outputs=outputs)
-        assert len(outputs) == len(larm_logits) == num_loops_
+            loop_outputs.clear()
+            layers(Tensor("x", [batch_dim, time_dim, feat_dim], "float32", raw_tensor=x), spatial_dim=time_dim)
+        assert len(loop_outputs) == len(larm_logits) == num_loops_
         for i in range(num_loops_):
-            logits = arm.vocab_head(outputs[str(i)].raw_tensor)
-            assert torch.allclose(logits, larm_logits[i], atol=1e-5), (num_loops_, i)
+            assert torch.allclose(arm.vocab_head(loop_outputs[i]), larm_logits[i], atol=1e-5), (num_loops_, i)
