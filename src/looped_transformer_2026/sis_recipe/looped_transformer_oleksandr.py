@@ -20,6 +20,7 @@ from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.configs impo
     config_96gb_bf16_accgrad1,
     _get_cfg_lrlin_oclr_by_bs_nep_v3,
 )
+from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.optim_ext.muon import Muon
 from i6_experiments.users.zeyer.recog import recog_model
 from i6_experiments.users.zeyer.utils.sis_setup import get_setup_prefix_for_module
 
@@ -98,23 +99,23 @@ def train(
     )
     model_config = {"enc_build_dict": enc(dim, looped=looped), "feature_batch_norm": True}
     config_updates = {
-        **_get_cfg_lrlin_oclr_by_bs_nep_v3(
-            bs,
-            nep,
-            peak_lr=peak_lr,
-            low_lr=peak_lr * 1e-2,
-            lowest_lr=peak_lr * 1e-3,
-            batch_size_factor=_batch_size_factor,
-        ),
-        "optimizer": {
-            "class": "i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.optim_ext.muon.Muon",
-            "weight_decay": weight_decay,
-            "weight_decay_modules_blacklist": ["rf.Embedding"],
-        },
+        **_get_cfg_lrlin_oclr_by_bs_nep_v3(bs, nep, peak_lr=peak_lr, batch_size_factor=_batch_size_factor),
+        # Muon as in base-ls-muon (exp2026_05_28_tts_encoder_rz.py).
+        "optimizer.class": rf.build_dict(Muon)["class"],
+        "optimizer.weight_decay": weight_decay,
         "__train_audio_preprocess": speed_pert_librosa_config,
         "speed_pert_discrete_values": [0.7, 0.8, 0.9, 1.0, 1.1],
-        # training only
-        "aux_attention_decoder": rf.build_dict(TransformerDecoder, num_layers=6, dropout=0.0, att_dropout=0.0),
+        # Training only. The decoder of train_ls_base (exp2026_05_28_tts_encoder.py), without dropout.
+        "aux_attention_decoder": rf.build_dict(
+            TransformerDecoder,
+            num_layers=6,
+            model_dim=1024,
+            norm=rf.build_dict(rf.RMSNorm),
+            ff=rf.build_dict(rf.decoder.transformer.FeedForwardGated),
+            layer_opts=dict(self_att=rf.build_dict(rf.RotaryPosCausalSelfAttention, with_bias=False)),
+            dropout=0.0,
+            att_dropout=0.0,
+        ),
         "max_seq_length_default_target": None,
         "max_seq_length_default_input": 19.5 * _raw_sample_rate,
     }
@@ -132,7 +133,7 @@ def train(
         task=task,
         model_config=model_config,
         config_updates=config_updates,
-        config_deletes=["optimizer"],  # replace it, not merge it
+        config_deletes=["optimizer.epsilon"],
         post_config_updates={"log_grad_norm": True, "__multi_proc_dataset_opts": {"num_workers": 25}},
         env_updates={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"},
     )
