@@ -38,6 +38,7 @@ def test_partial_rope_full_fraction_is_rope():
     time_dim = Dim(7, name="time")
     x = rf.random_normal([time_dim, in_dim])
     opts = dict(in_dim=in_dim, proj_dim=None, key_dim_total=in_dim, value_dim_total=in_dim, num_heads=2)
+    opts["att_dropout"] = 0.0
     rope, part = rf.RotaryPosSelfAttention(**opts), PartialRotaryPosSelfAttention(**opts, rope_fraction=1.0)
     part.qkv = rope.qkv
     assert torch.allclose(rope(x, axis=time_dim).raw_tensor, part(x, axis=time_dim).raw_tensor, atol=1e-5)
