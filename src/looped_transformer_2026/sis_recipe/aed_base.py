@@ -104,7 +104,7 @@ def train_aed(
     *,
     enc_build_dict: Dict[str, Any],
     aux_loss_layers: Sequence[int] = (4, 10, 16),
-    ctc_layer: int = 16,
+    recog_config: Optional[Dict[str, Any]] = None,
     dec_dropout: Optional[float] = None,
     weight_decay: float = 1e-2,
     model_def: Optional[ModelDef] = None,
@@ -118,8 +118,9 @@ def train_aed(
 
     :param name:
     :param enc_build_dict: see :func:`enc_build_dict`
-    :param aux_loss_layers: encoder layers (1-based) with aux CTC loss
-    :param ctc_layer: encoder layer whose CTC output is used in recog. Must be in ``aux_loss_layers``
+    :param aux_loss_layers: encoder layers (1-based) with aux CTC loss.
+        The CTC output of the last one is used in recog
+    :param recog_config: further config for the recogs
     :param dec_dropout: dropout and attention dropout of the decoder. None is the default of the decoder
     :param weight_decay:
     :param model_def: default is the baseline AED model def
@@ -128,7 +129,7 @@ def train_aed(
     :param nep: number of epochs
     :param prefix:
     """
-    assert ctc_layer in aux_loss_layers
+    ctc_layer = aux_loss_layers[-1]
     model_config = {
         "behavior_version": 24,
         "__serialization_version": 2,
@@ -177,8 +178,9 @@ def train_aed(
         task=get_librispeech_task_raw_v2(vocab="spm10k"),
         aed_ctc_model=exp.get_last_fixed_epoch(),
         aux_ctc_layer=ctc_layer,
+        **({"extra_config": recog_config} if recog_config else {}),
     )
-    ctc_recog(exp, name=name, ctc_layer=ctc_layer, prefix=prefix)
+    ctc_recog(exp, name=name, ctc_layer=ctc_layer, config=recog_config, prefix=prefix)
     return exp
 
 
