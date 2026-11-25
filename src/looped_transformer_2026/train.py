@@ -1,18 +1,15 @@
-"""Training with a fixed budget of GPU hours: the epochs come from the measured step time of the exact config."""
+"""Training with a fixed budget of hours: the epochs come from the measured time of one epoch of the exact config."""
 
 from __future__ import annotations
 
 import copy
 import functools
 
-from i6_core.returnn.training import ReturnnTrainingJob
 from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.aed import aed_model_def, aed_training
 from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.configs import post_config
 from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.recog_ext.aed_ctc import (
     aed_ctc_timesync_recog_recomb_auto_scale,
 )
-from i6_experiments.users.zeyer.experiments.exp2026_05_23_returnn import TrainStepBenchmarkJob
-from i6_experiments.users.zeyer.datasets.utils.extract_seq_list import ExtractNumSeqsFromReturnnDatasetJob
 from i6_experiments.users.zeyer.datasets.utils.multi_proc import multi_proc_dataset_opts, multi_proc_eval_datasets_opts
 from i6_experiments.users.zeyer.model_interfaces import ModelDefWithCfg, ModelWithCheckpoint, backend_post_config_opts
 from i6_experiments.users.zeyer.recog import SharedPostConfig
@@ -22,6 +19,7 @@ from i6_experiments.users.zeyer.train_v4 import _returnn_get_model, _returnn_tra
 from i6_experiments.users.zeyer.utils.dict_update import dict_update_deep
 from sisyphus import tk, gs
 
+from looped_transformer_2026.jobs.epoch_time import EpochTimeJob
 from looped_transformer_2026.jobs.train_budget import TrainBudgetJob
 
 
@@ -41,28 +39,22 @@ def train(
     # lr(n_ep) gives the LR schedule settings for n_ep epochs, 100 here is a placeholder until the job knows them
     model_def = ModelDefWithCfg(model_def, model_config)
     config = dict_update_deep({**config, **lr(100)}, config_updates)
+    # __num_processes in the config: that many GPUs of one node, one process each, synced as torch_distributed says
+    n = config.get("__num_processes")
+    # __wandb in the config: options of wandb.init, the training (not the pace run) then logs to Weights & Biases
+    wandb = config.pop("__wandb", None)
     config, rqmt = returnn_config(task, model_def, train_def, config)
-    # step time of this config, run as a training job with one epoch would run it
-    ref = ReturnnTrainingJob.create_returnn_config(
-        config,
-        log_verbosity=5,
-        device="gpu",
-        num_epochs=1,
-        save_interval=1,
-        keep_epochs=None,
-        horovod_num_processes=None,
-    )
-    bench = TrainStepBenchmarkJob(returnn_config=ref, mode="as_is", num_steps=500)
-    tk.register_output(f"{prefix}{name}/bench.json", bench.out_results)
-    # number of train sequences, counted on the dataset itself, not on a MultiProcDataset around it
-    data = config.config["train"]
-    num_seqs = ExtractNumSeqsFromReturnnDatasetJob(
-        returnn_dataset=data.get("dataset", data), returnn_dataset_ext_non_hashed={"use_cache_manager": False}
-    ).out_num_seqs
-    job = TrainBudgetJob(config, lr=lr, bench=bench.out_results, hours=hours, num_seqs=num_seqs, rqmt=rqmt)
+    # the pace of this config: two real epochs, the second one is timed with its evaluation and checkpoint
+    pace = EpochTimeJob(config, rqmt={**rqmt, "time": 3}, num_processes=n)
+    pace.add_alias(f"{prefix}{name}/pace")
+    tk.register_output(f"{prefix}{name}/minutes_per_epoch", pace.out_minutes)
+    if wandb:
+        config.post_config["wandb_opts"] = {**wandb, "name": name}
+    job = TrainBudgetJob(config, lr=lr, minutes=pace.out_minutes, hours=hours, rqmt=rqmt, num_processes=n)
     job.add_alias(f"{prefix}{name}/train")
-    job.set_env("TMPDIR", gs.DEFAULT_ENVIRONMENT_SET["TMPDIR"])
-    job.set_env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    for j in (pace, job):
+        j.set_env("TMPDIR", gs.DEFAULT_ENVIRONMENT_SET["TMPDIR"])
+        j.set_env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     tk.register_output(f"{prefix}{name}/n_ep", job.out_n_ep)
     tk.register_output(f"{prefix}{name}/train_scores", job.out_learning_rates)
     tk.register_output(f"{prefix}{name}/train_time_hours", _train_hours(job))
@@ -78,7 +70,9 @@ def returnn_config(task, model_def, train_def, config):
     if "__train_audio_preprocess" in config:
         data.train_audio_preprocess = config.pop("__train_audio_preprocess")
     config.pop("__num_epochs", None)
-    rqmt = {"gpu": 1, "cpu": config.pop("__cpu_rqmt"), "mem": config.pop("__mem_rqmt"), "time": 80}
+    # cpu and mem are per process, as in ReturnnTrainingJob
+    n = config.pop("__num_processes", None) or 1
+    rqmt = {"gpu": n, "cpu": n * config.pop("__cpu_rqmt"), "mem": n * config.pop("__mem_rqmt"), "time": 80}
     rqmt["gpu_mem"] = config.pop("__gpu_mem")
     # as in train_v4: MultiProcDataset around the data, except for the dataset types which load in parallel themselves
     train, dev = data.get_train_dataset(), data.get_eval_datasets()
