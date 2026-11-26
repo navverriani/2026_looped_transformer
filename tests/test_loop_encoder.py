@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 import torch
 import returnn.frontend as rf
 from returnn.config import Config, global_config_ctx
@@ -10,7 +11,8 @@ from returnn.frontend.decoder.transformer import FeedForwardGated, TransformerDe
 from returnn.frontend.encoder.conformer import ConformerConvSubsample, ConformerEncoder, ConformerEncoderLayer
 from returnn.frontend.encoder.transformer import TransformerEncoderLayer
 
-from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder
+from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder, LoopLayers
+from looped_transformer_2026.looped_encoder import LoopedConformerEncoder, attach_posterior_feedback
 from test_looped_encoder import seq_lens_dim, batch_dim
 
 vocab = Dim(10, name="vocab")
@@ -23,6 +25,16 @@ trafo = rf.build_dict(
     norm=norm,
     num_heads=2,
 )
+
+
+class Identity(rf.Module):
+    # a block which changes nothing, to follow by hand what happens between the passes
+    def __init__(self, out_dim):
+        super().__init__()
+        self.out_dim = out_dim
+
+    def __call__(self, x, *, spatial_dim):
+        return x
 
 
 def enc_dict(cls, layer, **opts):
@@ -38,9 +50,9 @@ def enc_dict(cls, layer, **opts):
     )
 
 
-def run(model, x, time):
+def run(model, x, time, train=False):
     with global_config_ctx(Config()):
-        rf.init_train_step_run_ctx(train_flag=False)
+        rf.init_train_step_run_ctx(train_flag=train)
         out = {}
         y, _ = model(x, in_spatial_dim=time, collected_outputs=out)
     return y.raw_tensor, {k: v.raw_tensor for k, v in out.items()}
@@ -57,6 +69,39 @@ def copy_params(src, dst, name):
     params = dict(src.named_parameters())
     for n, p in dst.named_parameters():
         p.raw_tensor.data.copy_(params[name(n)].raw_tensor.data)
+
+
+def train_step(model, aux):
+    # one step of Albert's AED training, the CTC losses are on the block applications in aux
+    from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.aed import aed_training
+
+    time = seq_lens_dim("time", [16000, 12000])
+    audio = rf.random_normal([batch_dim, time])
+    targets_dim = seq_lens_dim("targets", [5, 3])
+    targets = rf.random_uniform([batch_dim, targets_dim], sparse_dim=vocab, dtype="int32")
+    rf.init_train_step_run_ctx(train_flag=True)
+    aed_training(model=model, data=audio, data_spatial_dim=time, targets=targets, targets_spatial_dim=targets_dim)
+    losses = rf.get_run_ctx().losses
+    assert sorted(losses) == sorted(["ce", "fer"] + [f"ctc_{i}" for i in aux])
+    total = sum(loss.get_summed_loss().raw_tensor for loss in losses.values() if not loss.as_error)
+    total.backward()
+    assert torch.isfinite(total)
+    assert all(p.raw_tensor.grad is not None for p in model.encoder.parameters())
+
+
+def aed_model(aux, **opts):
+    from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.aed import Model
+
+    return Model(
+        enc_build_dict=enc_dict(LoopEncoder, trafo, groups=[(1, 1), (2, 2), (1, 1)], norm=norm, **opts),
+        dec_build_dict=rf.build_dict(TransformerDecoder, num_layers=1, model_dim=32, dropout=0.0, att_dropout=0.0),
+        target_dim=vocab,
+        blank_idx=10,
+        bos_idx=0,
+        eos_idx=0,
+        enc_aux_logits=aux,
+        enc_aux_logits_share_weights=bool(opts),
+    )
 
 
 def test_groups():
@@ -106,30 +151,106 @@ def test_final_norm():
     assert rf.build_from_dict(enc_dict(LoopEncoder, conformer, groups=[(3, 1)]), feat).final_layer_norm is None
 
 
+@pytest.mark.parametrize(
+    "opts",
+    [
+        dict(injection=True),
+        dict(feedback="self_cond"),
+        dict(feedback="larm", injection=True),
+        dict(clock=2, film=True),
+        dict(injection=True, feedback="larm", clock=2, film=True),
+    ],
+)
+def test_same_as_looped_conformer_encoder(opts):
+    # with one looped group, every option computes what LoopedConformerEncoder computes with the same weights
+    feat, x, time = features()
+    loop = rf.build_from_dict(enc_dict(LoopEncoder, conformer, groups=[(1, 1), (2, 3), (1, 1)], **opts), feat)
+    ref_opts = dict(num_prelude_layers=1, num_shared_layers=2, num_loops=3, num_coda_layers=1)
+    ref_opts.update(input_injection=opts.get("injection", False), posterior_feedback=opts.get("feedback"))
+    ref_opts.update(clock_period=opts.get("clock"), depth_film=opts.get("film", False))
+    ref = rf.build_from_dict(enc_dict(LoopedConformerEncoder, conformer, **ref_opts), feat)
+    for n, p in loop.named_parameters():
+        if ".inputs." in n:
+            # away from the initial values, FiLM starts as the identity
+            p.raw_tensor.data.add_(0.1 * torch.randn_like(p.raw_tensor))
+    names = {
+        "layers.prelude.": "layers.groups.0.",
+        "layers.shared.": "layers.groups.1.",
+        "layers.coda.": "layers.groups.2.",
+        "layers.input_injection_scale": "layers.inputs.group1.injection",
+        "layers.feedback_scale": "layers.inputs.group1.feedback_scale",
+        "layers.clock_embedding.": "layers.inputs.group1.clock.",
+        "layers.depth_film.": "layers.inputs.group1.film.",
+    }
+
+    def name(n):
+        return next((b + n[len(a) :] for a, b in names.items() if n.startswith(a)), n)
+
+    copy_params(loop, ref, name)
+    assert sum(p.num_elements() for p in loop.parameters()) == sum(p.num_elements() for p in ref.parameters())
+    if opts.get("feedback"):
+        loop.layers.feedback = ref.layers.feedback = lambda v: v * 0.3
+    y, out = run(loop, x, time)
+    y_ref, out_ref = run(ref, x, time)
+    assert sorted(out) == sorted(out_ref)
+    for k in out:
+        assert torch.allclose(out[k], out_ref[k], atol=1e-5), k
+    assert torch.allclose(y, y_ref, atol=1e-5)
+
+
+def test_two_looped_groups():
+    # every looped group has its own parameters between the passes, and all of them are trained
+    feat, x, time = features()
+    # three passes each: with two, both passes get clock entry 0 and depth 0, as the first two passes in LARM
+    groups = [(1, 3), (2, 3), (1, 1)]
+    opts = dict(injection=True, feedback="larm", clock=2, film=True)
+    enc = rf.build_from_dict(enc_dict(LoopEncoder, conformer, groups=groups, **opts), feat)
+    enc.layers.feedback = lambda v: v * 0.3
+    between = [n for n, _ in enc.named_parameters() if ".inputs." in n]
+    assert {n.split(".")[2] for n in between} == {"group0", "group1"}
+    with global_config_ctx(Config()):
+        rf.init_train_step_run_ctx(train_flag=True)
+        out = {}
+        y, _ = enc(x, in_spatial_dim=time, collected_outputs=out)
+    assert len(out) == 1 * 3 + 2 * 3 + 1
+    y.raw_tensor.sum().backward()
+    params = dict(enc.named_parameters())
+    for g in ("group0", "group1"):
+        for n in ("injection", "feedback_scale", "clock.weight", "film.linear2.weight"):
+            assert params[f"layers.inputs.{g}.{n}"].raw_tensor.grad.abs().sum() > 0, (g, n)
+
+
+def test_prelude_feedback():
+    # the prediction of the first group is added before every pass of the looped groups after it, and stays the same
+    feat, time = Dim(3, name="feat"), Dim(5, name="time")
+    layers = LoopLayers([Identity(feat) for _ in range(3)], groups=[(1, 1), (1, 3), (1, 2)], feedback="prelude")
+    layers.feedback = lambda v: v * 2.0
+    x = rf.random_normal([time, feat])
+    y = layers(x, spatial_dim=time)
+    # the first group gives x, so the prediction is 2x, added in each of the 3 + 2 passes
+    assert torch.allclose(y.raw_tensor, x.raw_tensor * 11.0)
+    # "self_cond" for comparison: the prediction follows the previous pass, and the first pass gets none
+    layers = LoopLayers([Identity(feat) for _ in range(3)], groups=[(1, 1), (1, 3), (1, 2)], feedback="self_cond")
+    layers.feedback = lambda v: v * 2.0
+    assert torch.allclose(layers(x, spatial_dim=time).raw_tensor, x.raw_tensor * 27.0)
+
+
 def test_aed_train_step():
     # Albert's AED training with CTC losses at the end of every pass, all encoder parameters get a gradient
-    from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.aed import Model, aed_training
-
     aux = [3, 5, 6]
     with global_config_ctx(Config({"aux_loss_layers": aux})):
-        model = Model(
-            enc_build_dict=enc_dict(LoopEncoder, trafo, groups=[(1, 1), (2, 2), (1, 1)], norm=norm),
-            dec_build_dict=rf.build_dict(TransformerDecoder, num_layers=1, model_dim=32, dropout=0.0, att_dropout=0.0),
-            target_dim=vocab,
-            blank_idx=10,
-            bos_idx=0,
-            eos_idx=0,
-            enc_aux_logits=aux,
-        )
-        time = seq_lens_dim("time", [16000, 12000])
-        audio = rf.random_normal([batch_dim, time])
-        targets_dim = seq_lens_dim("targets", [5, 3])
-        targets = rf.random_uniform([batch_dim, targets_dim], sparse_dim=vocab, dtype="int32")
-        rf.init_train_step_run_ctx(train_flag=True)
-        aed_training(model=model, data=audio, data_spatial_dim=time, targets=targets, targets_spatial_dim=targets_dim)
-        losses = rf.get_run_ctx().losses
-        assert sorted(losses) == sorted(["ce", "fer"] + [f"ctc_{i}" for i in aux])
-        total = sum(loss.get_summed_loss().raw_tensor for loss in losses.values() if not loss.as_error)
-        total.backward()
-        assert torch.isfinite(total)
-        assert all(p.raw_tensor.grad is not None for p in model.encoder.parameters())
+        train_step(aed_model(aux), aux)
+
+
+@pytest.mark.parametrize(
+    "feedback,aux",
+    [("self_cond", [3, 5, 6]), ("larm", [3, 5, 6]), ("prelude", [3, 5, 6]), ("prelude", [1, 3, 5, 6])],
+)
+def test_aed_train_step_feedback(feedback, aux):
+    # the same with the CTC prediction fed back, one CTC head for all; "prelude" with and without a loss on the prelude
+    with global_config_ctx(Config({"aux_loss_layers": aux})):
+        model = aed_model(aux, feedback=feedback, injection=True)
+        assert model.enc_aux_logits_3 is model.enc_aux_logits_6
+        attach_posterior_feedback(model, layers=model.encoder.layers, ctc_output_layer=model.enc_aux_logits_6)
+        train_step(model, aux)
+        assert model.feedback_proj.weight.raw_tensor.grad.abs().sum() > 0
