@@ -19,7 +19,7 @@ from returnn.frontend.encoder.conformer import (
 )
 from returnn.frontend.encoder.transformer import TransformerEncoderLayer
 
-from looped_transformer_2026.encoder import FinalNormEncoder
+from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder
 from looped_transformer_2026.rope_attention import PartialRotaryPosSelfAttention
 
 # the AED model without the encoder: Transformer++ decoder with 6 layers, no dropout
@@ -66,6 +66,14 @@ enc_conformer_l16 = rf.build_dict(
 enc_conformer_relpos_l16 = dict_update_deep(enc_conformer_l16, None, ["encoder_layer.self_att"])
 # the same Conformer with RoPE on the full head
 enc_conformer_ropefull_l16 = dict_update_deep(enc_conformer_l16, {"encoder_layer.self_att.rope_fraction": 1.0})
+# the baseline Conformer's blocks looped as in Sasha's setup: 2 blocks, 4 blocks 3 times, 2 blocks = 16 applications
+enc_loop_conformer_2_4x3_2 = {
+    **{k: v for k, v in enc_conformer_l16.items() if k != "num_layers"},
+    "class": rf.build_dict(LoopEncoder)["class"],
+    "groups": [(2, 1), (4, 3), (2, 1)],
+}
+# the same loop with self-conditioned CTC: the CTC prediction of each pass is projected and added before the next one
+enc_loop_conformer_2_4x3_2_selfcond = {**enc_loop_conformer_2_4x3_2, "feedback": "self_cond"}
 # Transformer++, 16 blocks, as in the DLM encoder and the LMs: RoPE, pre-RMSNorm, SwiGLU, no biases, no dropout
 enc_trafopp_l16 = rf.build_dict(
     FinalNormEncoder,
