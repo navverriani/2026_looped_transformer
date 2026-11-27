@@ -1,14 +1,16 @@
 """
-Looped Conformer encoder, on top of the baseline ``base-muon-wd63e_4-prope-drop0`` (see aed_base.py):
-Albert's LibriSpeech CTC+AED setup with Muon, partial RoPE, no dropout.
+Looped Conformer encoder, on David's 25h budget training (train.py, configs.py):
+his baseline ``conformer-L16-D1024-spm10k-aedctc-25h`` (looped_transformer_david.py) with a looped encoder.
 
-All experiments have the same number of layer applications (16) as the baseline, so the same compute.
+All experiments have the same number of block applications (16) as the baseline.
 """
 
 from __future__ import annotations
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+import functools
 
 from i6_experiments.users.zeyer.datasets.librispeech import get_librispeech_task_raw_v2
+from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.aed import aed_model_def
 from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.ctc import (
     speed_pert_librosa_config,
     _batch_size_factor,
@@ -19,94 +21,189 @@ from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.ctc import (
 from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.configs import (
     config_96gb_bf16_accgrad1,
     _get_cfg_lrlin_oclr_by_bs_nep_v3,
+    _get_cfg_lrlin_oclr_by_bs_nep_v4,
 )
+from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.recog_ext.aed_ctc import (
+    aed_ctc_timesync_recog_recomb_auto_scale,
+)
+from i6_experiments.users.zeyer.model_interfaces.model_with_checkpoints import ModelWithCheckpoint
 from i6_experiments.users.zeyer.recog import recog_model
+from i6_experiments.users.zeyer.utils.dict_update import dict_update_deep
 from i6_experiments.users.zeyer.utils.sis_setup import get_setup_prefix_for_module
 
 import returnn.frontend as rf
 from returnn.frontend.decoder.transformer import TransformerDecoder
 from sisyphus import tk
 
-from .aed_base import train_aed, ctc_recog, enc_build_dict, muon_config_updates, muon_config_deletes
+from .aed_base import ctc_recog, enc_build_dict, muon_config_updates, muon_config_deletes
+from ..configs import config_aed_packed_muon, model_aed_dec6, enc_conformer_l16
+from ..encoder import LoopEncoder
+from ..loop_aed_model import loop_aed_model_def
 from ..looped_encoder import LoopedConformerEncoder
-from ..looped_aed_model import looped_aed_model_def
 from ..looped_ctc_model import LoopedCtcModel
 from ..rope_attention import PartialRotaryPosSelfAttention
+from ..train import train
 
 
 def py():
     prefix = get_setup_prefix_for_module(__name__)
+    # Task and LR schedule as in looped_transformer_david.py.
+    task = get_librispeech_task_raw_v2(
+        vocab="spm10k",
+        train_vocab_opts={"other_opts": {"class": "SamplingBytePairEncoding", "breadth_prob": 0.01}},
+        train_epoch_split=1,
+        train_epoch_wise_filter=None,
+        extra_args={"seq_ordering": "random"},
+    )
+    lr = functools.partial(_get_cfg_lrlin_oclr_by_bs_nep_v4, peak_lr=5e-3)
+    opts = dict(task=task, lr=lr, prefix=prefix)
 
-    # 2 prelude layers + 4 shared layers x 3 loops + 2 coda layers = 16 layer applications, 8 layers.
-    loop = dict(num_prelude_layers=2, num_shared_layers=4, num_loops=3, num_coda_layers=2)
-    name = "loop-P2-S4x3-C2-muon-wd63e_4-prope-drop0"
-    train(name, looped=loop, prefix=prefix)
-    train(f"{name}-inj", looped={**loop, "input_injection": True}, prefix=prefix)
+    # 2 blocks + 4 blocks x 3 passes + 2 blocks = 16 block applications, 8 blocks.
+    groups = [(2, 1), (4, 3), (2, 1)]
+    aux = pass_end_layers(groups)  # [6, 10, 14, 16]
+    name = "loop-P2-S4x3-C2-D1024-spm10k-aedctc-25h"
+    train_loop(name, loop_enc_build_dict(groups), aux_loss_layers=aux, **opts)
+    train_loop(f"{name}-inj", loop_enc_build_dict(groups, injection=True), aux_loss_layers=aux, **opts)
     # Self-conditioned CTC as in ESPnet (https://arxiv.org/abs/2104.02724):
-    # CTC posterior feedback into the next loop, with the CTC loss after every loop on the same output layer.
-    train(f"{name}-selfcond", looped={**loop, "posterior_feedback": "self_cond"}, prefix=prefix)
-    # As LARM (https://arxiv.org/abs/2606.04678) between the loops: input injection, CTC posterior feedback
+    # CTC posterior feedback into the next pass, with the CTC loss after every pass on the same output layer.
+    train_loop(
+        f"{name}-selfcond",
+        loop_enc_build_dict(groups, feedback="self_cond"),
+        aux_loss_layers=aux,
+        feedback=True,
+        **opts,
+    )
+    # As LARM (https://arxiv.org/abs/2606.04678) between the passes: input injection, CTC posterior feedback
     # (with learned scale, shifted by one frame), depth FiLM.
-    # The CTC loss is after every loop, so the clock embedding of LARM would be constant, and is not used.
-    loop_larm = {**loop, "input_injection": True, "posterior_feedback": "larm", "depth_film": True}
-    train(f"{name}-larm", looped=loop_larm, prefix=prefix)
+    # The CTC loss is after every pass, so the clock embedding of LARM would be constant, and is not used.
+    train_loop(
+        f"{name}-larm",
+        loop_enc_build_dict(groups, injection=True, feedback="larm", film=True),
+        aux_loss_layers=aux,
+        feedback=True,
+        **opts,
+    )
     # Random number of loops in training, sampled as in Geiping et al. (https://arxiv.org/abs/2502.05171),
-    # to be able to vary it in recog. 3 loops on average, as before. Gradients through the last 3 loops,
-    # so not more memory than before.
-    train(
+    # to be able to vary it in recog. 3 loops on average, as before. Gradients through the last 3 loops.
+    # LoopEncoder does not have this, so this one is on LoopedConformerEncoder (the same model otherwise).
+    # Only the first loop and the last layer always exist, so only those have a CTC loss.
+    # Without the CUDA graph: one captured graph has a fixed number of loops.
+    train_loop(
         f"{name}-larm-rndLoops",
-        looped={**loop_larm, "num_loops_train_mean": 2, "num_loops_backprop": 3},
-        prefix=prefix,
+        rf.build_dict(
+            LoopedConformerEncoder,
+            num_prelude_layers=2,
+            num_shared_layers=4,
+            num_loops=3,
+            num_coda_layers=2,
+            input_injection=True,
+            posterior_feedback="larm",
+            depth_film=True,
+            num_loops_train_mean=2,
+            num_loops_backprop=3,
+            **_enc_conformer_opts,
+        ),
+        aux_loss_layers=[6, 16],
+        feedback=True,
+        config=dict_update_deep(config_aed_packed_muon, None, ["torch_cuda_graph"]),
+        recog_num_loops=(1, 2, 3, 4, 5, 6),
+        **opts,
     )
 
 
-def train(name: str, *, looped: Dict[str, Any], recog_num_loops: Sequence[int] = (1, 2, 3, 4, 5, 6), prefix: str):
-    """
-    The baseline ``base-muon-wd63e_4-prope-drop0`` with a looped encoder.
+# The baseline Conformer (configs.py) without what the looped encoders set themselves.
+_enc_conformer_opts = {k: v for k, v in enc_conformer_l16.items() if k not in ("class", "num_layers")}
 
-    Aux CTC losses are after every loop and on the last layer.
-    With posterior feedback, they all share the CTC output layer, which is also used for the feedback.
+
+def loop_enc_build_dict(groups: Sequence[Tuple[int, int]], **opts) -> Dict[str, Any]:
+    """
+    :param groups: (blocks, passes) per group, see :class:`LoopEncoder`
+    :param opts: further options for :class:`LoopEncoder`: injection, feedback, clock, film
+    :return: the baseline Conformer ``enc_conformer_l16`` with its blocks in looped groups
+    """
+    return rf.build_dict(LoopEncoder, groups=list(groups), **_enc_conformer_opts, **opts)
+
+
+def pass_end_layers(groups: Sequence[Tuple[int, int]]) -> List[int]:
+    """
+    :return: for ``aux_loss_layers`` (1-based, in block applications):
+        the last block of every pass of the looped groups, and the last block of the encoder.
+    """
+    layers, num_layers = [], 0
+    for num_blocks, num_passes in groups:
+        for _ in range(num_passes):
+            num_layers += num_blocks
+            if num_passes > 1:
+                layers.append(num_layers)
+    return layers if layers[-1:] == [num_layers] else layers + [num_layers]
+
+
+def train_loop(
+    name: str,
+    enc_build_dict: Dict[str, Any],  # noqa
+    *,
+    aux_loss_layers: Sequence[int],
+    feedback: bool = False,
+    config: Optional[Dict[str, Any]] = None,
+    recog_num_loops: Sequence[int] = (),
+    hours: float = 25,
+    task,
+    lr,
+    prefix: str,
+) -> ModelWithCheckpoint:
+    """
+    David's budget training (``train``) of the baseline AED model with a looped encoder,
+    with the joint AED+CTC recog and the CTC-only recog of the last layer.
 
     :param name:
-    :param looped: opts for :class:`LoopedConformerEncoder`
-    :param recog_num_loops: additional CTC recogs of the final model with these numbers of loops
+    :param enc_build_dict: :class:`LoopEncoder` or :class:`LoopedConformerEncoder`
+    :param aux_loss_layers: block applications (1-based) with aux CTC loss. The last one is used in recog
+    :param feedback: the encoder has CTC posterior feedback.
+        Then all aux CTC losses share the CTC output layer, which is also used for the feedback
+    :param config: training config. Default is ``config_aed_packed_muon``
+    :param recog_num_loops: additional CTC recogs with these numbers of loops (:class:`LoopedConformerEncoder` only)
+    :param hours: training time budget
+    :param task:
+    :param lr: number of epochs -> LR schedule config
     :param prefix:
     """
-    num_layers = (
-        looped.get("num_prelude_layers", 0)
-        + looped["num_shared_layers"] * looped["num_loops"]
-        + looped.get("num_coda_layers", 0)
-    )
-    aux_loss_layers = loop_end_layers(**looped) + [num_layers]
-    with_feedback = bool(looped.get("posterior_feedback"))
-    # With shared CTC output layers, the model needs the same layers in recog to find the parameters.
-    recog_config = {"aux_loss_layers": aux_loss_layers}
-    exp = train_aed(
+    aux_loss_layers = list(aux_loss_layers)
+    model_config = {**model_aed_dec6, "enc_build_dict": enc_build_dict}
+    if feedback:
+        model_config["enc_aux_logits_share_weights"] = True
+    model = train(
         name,
-        enc_build_dict=enc_build_dict(
-            LoopedConformerEncoder,
-            num_layers=None,
-            self_att=rf.build_dict(PartialRotaryPosSelfAttention),
-            dropout=0.0,
-            **looped,
-        ),
-        aux_loss_layers=aux_loss_layers,
-        recog_config=recog_config,
-        dec_dropout=0.0,
-        weight_decay=6.3e-3,
-        model_def=looped_aed_model_def if with_feedback else None,
-        model_config_extra={"enc_aux_logits_share_weights": True} if with_feedback else None,
-        prefix=prefix,
+        model_config,
+        config_aed_packed_muon if config is None else config,
+        lr=lr,
+        config_updates={"aux_loss_layers": aux_loss_layers},
+        task=task,
+        hours=hours,
+        model_def=loop_aed_model_def if feedback else aed_model_def,
+        prefix=f"{prefix}/aed/",
     )
+    # With shared CTC output layers, the model needs the same layers in recog to find the parameters.
+    # David's recog() does not pass a config, so the recog is called directly here.
+    recog_config = {"aux_loss_layers": aux_loss_layers}
+    aed_ctc_timesync_recog_recomb_auto_scale(
+        prefix=f"{prefix}/aed/{name}/aed+ctc",
+        task=task,
+        aed_ctc_model=model,
+        aux_ctc_layer=aux_loss_layers[-1],
+        extra_config=recog_config,
+    )
+    ctc_recog(model, name=name, ctc_layer=aux_loss_layers[-1], config=recog_config, task=task, prefix=prefix)
     for num_loops in recog_num_loops:
         ctc_recog(
-            exp,
+            model,
             name=name,
+            ctc_layer=aux_loss_layers[-1],
             recog_name=f"ctc-loops{num_loops}",
             config={**recog_config, "looped_num_loops": num_loops},
+            task=task,
             prefix=prefix,
         )
-    return exp
+    return model
 
 
 def loop_end_layers(
@@ -142,9 +239,9 @@ def train_ctc_model(
     prefix: str,
 ):
     """
-    Like :func:`train`, but on the CTC model with aux AED decoder,
+    A looped encoder on the CTC model with aux AED decoder,
     i.e. the baseline L16-D1024-spm10k-auxAED-b100k (see ctc.py), with Muon, partial RoPE, no dropout.
-    Not used currently: the baseline is Albert's CTC+AED setup (:func:`train`).
+    Not used currently: the baseline is the AED model (:func:`train_loop`).
 
     :param name:
     :param looped: opts for :class:`LoopedConformerEncoder`
