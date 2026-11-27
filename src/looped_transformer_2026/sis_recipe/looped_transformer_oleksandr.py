@@ -47,7 +47,12 @@ from ..train import train
 
 def py():
     prefix = get_setup_prefix_for_module(__name__)
-    # Task and LR schedule as in looped_transformer_david.py.
+    task, lr = librispeech_task_and_lr()
+    experiments(task=task, lr=lr, prefix=prefix)
+
+
+def librispeech_task_and_lr():
+    """:return: task and LR schedule as in looped_transformer_david.py"""
     task = get_librispeech_task_raw_v2(
         vocab="spm10k",
         train_vocab_opts={"other_opts": {"class": "SamplingBytePairEncoding", "breadth_prob": 0.01}},
@@ -56,12 +61,28 @@ def py():
         extra_args={"seq_ordering": "random"},
     )
     lr = functools.partial(_get_cfg_lrlin_oclr_by_bs_nep_v4, peak_lr=5e-3)
-    opts = dict(task=task, lr=lr, prefix=prefix)
+    return task, lr
+
+
+def experiments(
+    *, config: Dict[str, Any] = config_aed_packed_muon, hours: float = 25, tag: str = "25h", task, lr, prefix: str
+):
+    """
+    The looped experiments.
+
+    :param config: training config
+    :param hours: training time budget per model
+    :param tag: end of the experiment names, for the hardware and the budget
+    :param task:
+    :param lr: number of epochs -> LR schedule config
+    :param prefix:
+    """
+    opts = dict(config=config, hours=hours, task=task, lr=lr, prefix=prefix)
 
     # 2 blocks + 4 blocks x 3 passes + 2 blocks = 16 block applications, 8 blocks.
     groups = [(2, 1), (4, 3), (2, 1)]
     aux = pass_end_layers(groups)  # [6, 10, 14, 16]
-    name = "loop-P2-S4x3-C2-D1024-spm10k-aedctc-25h"
+    name = f"loop-P2-S4x3-C2-D1024-spm10k-aedctc-{tag}"
     train_loop(name, loop_enc_build_dict(groups), aux_loss_layers=aux, **opts)
     train_loop(f"{name}-inj", loop_enc_build_dict(groups, injection=True), aux_loss_layers=aux, **opts)
     # Self-conditioned CTC as in ESPnet (https://arxiv.org/abs/2104.02724):
@@ -105,9 +126,8 @@ def py():
         ),
         aux_loss_layers=[6, 16],
         feedback=True,
-        config=dict_update_deep(config_aed_packed_muon, None, ["torch_cuda_graph"]),
         recog_num_loops=(1, 2, 3, 4, 5, 6),
-        **opts,
+        **{**opts, "config": dict_update_deep(config, None, ["torch_cuda_graph"])},
     )
 
 
