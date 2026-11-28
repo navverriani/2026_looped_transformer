@@ -153,3 +153,30 @@ Also not tested: the looped encoders with packed tensors and the CUDA graph (the
 - Not implemented: halting, per-loop LoRA, the comparison with the Flex Diffusion LM.
 - Closest related work: LARM (https://arxiv.org/abs/2606.04678), folded encoders
   (https://arxiv.org/abs/2202.08474), self-conditioned CTC (https://arxiv.org/abs/2104.02724).
+
+## EPFL Kuma, one L40S per training
+
+Recipe `looped_transformer_oleksandr_kuma.py`: David's baseline and the looped experiments on one L40S (46 GB),
+because the course account cannot use the H100 nodes. Started on 2026-11-28.
+
+Against the single H100 setup (`config_aed_packed_muon`): half the batch (frames, labels, seqs per batch), and
+55h instead of 25h. The 55h are an estimate (L40S taken as 2.2 times slower than a H100), not measured: there is
+no H100 time per epoch to compare with yet.
+
+Measured by the timing runs (`pace`, time between the checkpoints of epoch 1 and 2), and the number of epochs
+which the budget training took from it. GPU memory and sec/step are from the training log, first epochs.
+
+| Model (`...-l40s-55h`)          | min/epoch | epochs | sec/step | GPU mem |
+| ------------------------------- | --------- | ------ | -------- | ------- |
+| conformer-L16 (baseline)        | 40.5      | 81     | 0.36     | 21.0 GB |
+| loop-P2-S4x3-C2                 | 37.2      | 88     | 0.33     | 19.0 GB |
+| loop-P2-S4x3-C2 -inj            | 37.1      | 88     | 0.33     | 19.3 GB |
+| loop-P2-S4x3-C2 -selfcond       | 38.6      | 85     | 0.34     | 20.5 GB |
+| loop-P2-S4x3-C2 -larm           | 39.0      | 84     | 0.34     | 20.8 GB |
+| loop-P2-S4x3-C2 -larm-rndLoops  | 86.5      | 38     | 0.63     | 30.3 GB |
+
+- One epoch is about 6300 steps (full 960h, half batch).
+- `-larm-rndLoops` runs without the CUDA graph, so it is 2.2 times slower and gets less than half the epochs in
+  the same budget.
+- The half batch uses less than half of the GPU memory. The full batch of the H100 config was not tried.
+- No results yet: the trainings run until about 2026-11-30.
