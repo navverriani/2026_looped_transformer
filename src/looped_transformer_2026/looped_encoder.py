@@ -284,7 +284,10 @@ class DepthFiLM(rf.Module):
 
     def __call__(self, x: Tensor, *, depth: float) -> Tensor:
         """forward"""
-        depth_ = rf.convert_to_tensor([depth], dims=[self.depth_dim], dtype=x.dtype, device=x.device)
-        scale_shift = self.linear2(rf.silu(self.linear1(depth_)))
+        # Not x.dtype: with mixed precision that is bfloat16, which convert_to_tensor (via NumPy) cannot create.
+        depth_ = rf.convert_to_tensor(
+            [depth], dims=[self.depth_dim], dtype=rf.get_default_float_dtype(), device=x.device
+        )
+        scale_shift = rf.cast(self.linear2(rf.silu(self.linear1(depth_))), x.dtype)
         scale, shift = rf.split(scale_shift, axis=self.linear2.out_dim, out_dims=[self.out_dim] * 2)
         return x * scale + shift

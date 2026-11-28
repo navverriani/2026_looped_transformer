@@ -155,3 +155,12 @@ def test_depth_film_initially_identity():
     x = rf.random_normal([batch_dim, feat_dim])
     y = DepthFiLM(feat_dim)(x, depth=0.5)
     assert torch.allclose(y.copy_compatible_to_dims_raw(x.dims), x.raw_tensor)
+
+
+def test_depth_film_bfloat16():
+    # the input dtype with mixed precision training (torch_amp bfloat16)
+    feat_dim = Dim(5, name="feat")
+    x = rf.cast(rf.random_normal([batch_dim, feat_dim]), "bfloat16")
+    y = DepthFiLM(feat_dim)(x, depth=0.5)
+    assert y.dtype == "bfloat16"
+    assert torch.allclose(y.copy_compatible_to_dims_raw(x.dims), x.raw_tensor)
