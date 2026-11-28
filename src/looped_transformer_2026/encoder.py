@@ -28,10 +28,21 @@ class FinalNormEncoder(ConformerEncoder):
 class LoopEncoder(ConformerEncoder):
     # conv frontend and blocks of any type, the blocks run in looped groups: groups = (blocks, passes) per group
     def __init__(
-        self, in_dim, out_dim, *, groups, norm=None, injection=False, feedback=None, clock=None, film=False, **kwargs
+        self,
+        in_dim,
+        out_dim,
+        *,
+        groups,
+        norm=None,
+        injection=False,
+        feedback=None,
+        clock=None,
+        film=False,
+        pass_embedding=False,
+        **kwargs,
     ):
-        # injection, feedback, clock, film: what every looped group gets between its passes, see LoopInput
-        opts = dict(injection=injection, feedback=feedback, clock=clock, film=film)
+        # injection, feedback, clock, film, pass_embedding: what each looped group gets between passes, see LoopInput
+        opts = dict(injection=injection, feedback=feedback, clock=clock, film=film, pass_embedding=pass_embedding)
         layers = functools.partial(LoopLayers, groups=groups, **opts)
         super().__init__(in_dim, out_dim, num_layers=sum(n for n, _ in groups), sequential=layers, **kwargs)
         # pre-norm blocks need one norm after the last block, Conformer blocks end with their own
@@ -46,22 +57,36 @@ class LoopEncoder(ConformerEncoder):
         return x, spatial_dim
 
 
+def loop_ctc_layers(groups, *, every_pass=True):
+    # aux_loss_layers (1-based block applications): end of every pass of every group, or only each group's last pass
+    layers, i = [], 0
+    for n, passes in groups:
+        for p in range(passes):
+            i += n
+            if every_pass or p == passes - 1:
+                layers.append(i)
+    return layers
+
+
 class LoopLayers(rf.Module):
     # the blocks in groups, each group runs its number of passes before the next group starts
-    def __init__(self, layers, *, groups, injection=False, feedback=None, clock=None, film=False):
+    def __init__(self, layers, *, groups, injection=False, feedback=None, clock=None, film=False, pass_embedding=False):
         super().__init__()
         layers = list(layers)
         starts = [sum(n for n, _ in groups[:i]) for i in range(len(groups))]
         self.groups = rf.ModuleList([rf.Sequential(layers[s : s + n]) for s, (n, _) in zip(starts, groups)])
         self.passes = [k for _, k in groups]
-        opts = dict(injection=injection, feedback=feedback, clock=clock, film=film)
+        # "every_pass": self-conditioned CTC as in Nozaki & Komatsu 2021, after every pass of every group but the last
+        self.every_pass = feedback == "every_pass"
+        inner = None if self.every_pass else feedback
+        opts = dict(injection=injection, feedback=inner, clock=clock, film=film, pass_embedding=pass_embedding)
         # one LoopInput per group with more than one pass, named after the index of its group
         looped = {f"group{g}": k for g, k in enumerate(self.passes) if k > 1}
         self.inputs = rf.ModuleList({g: LoopInput(layers[0].out_dim, passes=k, **opts) for g, k in looped.items()})
         # "prelude": the prediction of the first group goes to every pass after it, projected as in "self_cond"
         self.prelude = feedback == "prelude"
         # feedback: the model sets it (attach_posterior_feedback), block output -> the projected CTC prediction
-        self.posterior_feedback = "self_cond" if self.prelude else feedback
+        self.posterior_feedback = "self_cond" if self.prelude or self.every_pass else feedback
         self.feedback = None
 
     def __len__(self):
@@ -71,10 +96,14 @@ class LoopLayers(rf.Module):
     def __call__(self, x, *, spatial_dim, collected_outputs=None):
         assert not self.posterior_feedback or self.feedback, "feedback: the model has to call attach_posterior_feedback"
         i = 0
-        opts = dict(feedback=None if self.prelude else self.feedback, guess=None, spatial_dim=spatial_dim)
+        inner = None if self.prelude or self.every_pass else self.feedback
+        opts = dict(feedback=inner, guess=None, spatial_dim=spatial_dim)
         for g, (group, passes) in enumerate(zip(self.groups, self.passes)):
             start = x
             for p in range(passes):
+                if self.every_pass and i > 0:
+                    # the prediction of the last output (where its CTC loss is), projected, before the next blocks
+                    x = x + self.feedback(x)
                 if passes > 1:
                     x = self.inputs[f"group{g}"](x, start, p, **opts)
                 for layer in group:
@@ -89,7 +118,7 @@ class LoopLayers(rf.Module):
 
 class LoopInput(rf.Module):
     # the input of one pass of a looped group, between the passes as in LoopedLayers (LARM, self-conditioned CTC)
-    def __init__(self, dim, *, passes, injection, feedback, clock, film):
+    def __init__(self, dim, *, passes, injection, feedback, clock, film, pass_embedding=False):
         super().__init__()
         assert feedback in (None, "self_cond", "larm", "prelude")
         self.passes = passes
@@ -99,6 +128,11 @@ class LoopInput(rf.Module):
         self.clock_dim = Dim(clock, name="clock") if clock else None
         self.clock = rf.Embedding(self.clock_dim, dim) if clock else None
         self.film = DepthFiLM(dim) if film else None
+        # one learned vector per pass (each pass its own, unlike the LARM clock), zero at the start = the plain loop
+        self.pass_dim = Dim(passes, name="pass") if pass_embedding else None
+        self.pass_embedding = rf.Embedding(self.pass_dim, dim) if pass_embedding else None
+        if pass_embedding:
+            self.pass_embedding.weight.initial = 0.0
 
     def __call__(self, x, start, p, *, feedback, guess, spatial_dim):
         # x: output of pass p - 1 (the input of the group for p = 0), start: the input of the group
@@ -115,6 +149,8 @@ class LoopInput(rf.Module):
         if guess is not None:
             # the projected prediction of the first group, the same for every pass
             x = x + guess
+        if self.pass_embedding is not None:
+            x = x + self.pass_embedding(rf.convert_to_tensor(p, dims=(), sparse_dim=self.pass_dim, device=x.device))
         # as in LARM, the first two passes both get the first clock entry and depth 0
         p = max(p - 1, 0)
         if self.clock is not None:

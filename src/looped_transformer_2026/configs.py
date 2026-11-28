@@ -66,14 +66,20 @@ enc_conformer_l16 = rf.build_dict(
 enc_conformer_relpos_l16 = dict_update_deep(enc_conformer_l16, None, ["encoder_layer.self_att"])
 # the same Conformer with RoPE on the full head
 enc_conformer_ropefull_l16 = dict_update_deep(enc_conformer_l16, {"encoder_layer.self_att.rope_fraction": 1.0})
-# the baseline Conformer's blocks looped as in Sasha's setup: 2 blocks, 4 blocks 3 times, 2 blocks = 16 applications
-enc_loop_conformer_2_4x3_2 = {
+# the baseline Conformer's 16 blocks, the middle 8 looped 3 times: 4 + 8 x 3 + 4 = 32 applications, twice the compute
+enc_loop_conformer_4_8x3_4 = {
     **{k: v for k, v in enc_conformer_l16.items() if k != "num_layers"},
     "class": rf.build_dict(LoopEncoder)["class"],
-    "groups": [(2, 1), (4, 3), (2, 1)],
+    "groups": [(4, 1), (8, 3), (4, 1)],
 }
-# the same loop with self-conditioned CTC: the CTC prediction of each pass is projected and added before the next one
-enc_loop_conformer_2_4x3_2_selfcond = {**enc_loop_conformer_2_4x3_2, "feedback": "self_cond"}
+# the loop with self-conditioned CTC (Nozaki & Komatsu 2021): the prediction fed back after the prelude and each pass
+enc_loop_conformer_4_8x3_4_selfcond = {**enc_loop_conformer_4_8x3_4, "feedback": "every_pass"}
+# and the prelude output added before passes 2 and 3 (learned scale, 0.5 at the start)
+enc_loop_conformer_4_8x3_4_selfcond_inj = {**enc_loop_conformer_4_8x3_4_selfcond, "injection": True}
+# and a learned vector per pass, zero at the start
+enc_loop_conformer_4_8x3_4_selfcond_inj_pass = {**enc_loop_conformer_4_8x3_4_selfcond_inj, "pass_embedding": True}
+# the same 16 blocks and 32 applications, the middle as two loops of 4 blocks: 4 + 4 x 3 + 4 x 3 + 4
+enc_loop_conformer_4_4x3_4x3_4 = {**enc_loop_conformer_4_8x3_4, "groups": [(4, 1), (4, 3), (4, 3), (4, 1)]}
 # Transformer++, 16 blocks, as in the DLM encoder and the LMs: RoPE, pre-RMSNorm, SwiGLU, no biases, no dropout
 enc_trafopp_l16 = rf.build_dict(
     FinalNormEncoder,

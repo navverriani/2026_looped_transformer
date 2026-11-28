@@ -11,7 +11,7 @@ from returnn.frontend.decoder.transformer import FeedForwardGated, TransformerDe
 from returnn.frontend.encoder.conformer import ConformerConvSubsample, ConformerEncoder, ConformerEncoderLayer
 from returnn.frontend.encoder.transformer import TransformerEncoderLayer
 
-from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder, LoopLayers
+from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder, LoopLayers, loop_ctc_layers
 from looped_transformer_2026.looped_encoder import LoopedConformerEncoder, attach_posterior_feedback
 from test_looped_encoder import seq_lens_dim, batch_dim
 
@@ -114,6 +114,17 @@ def test_groups():
     y, out = run(a, x, time)
     assert sorted(out, key=int) == [str(i) for i in range(9)]
     assert torch.equal(out["8"], y)
+
+
+def test_loop_ctc_layers():
+    # prelude, the 3 passes, the last block; or only the last pass of each group
+    assert loop_ctc_layers([(2, 1), (4, 3), (2, 1)]) == [2, 6, 10, 14, 16]
+    assert loop_ctc_layers([(2, 1), (4, 3), (2, 1)], every_pass=False) == [2, 14, 16]
+    assert loop_ctc_layers([(1, 1), (2, 3), (1, 2)]) == [1, 3, 5, 7, 8, 9]
+    # the positions are block applications of the encoder: the last one is its last output
+    feat, x, time = features()
+    enc = rf.build_from_dict(enc_dict(LoopEncoder, conformer, groups=[(1, 1), (2, 3), (1, 2)]), feat)
+    assert loop_ctc_layers([(1, 1), (2, 3), (1, 2)])[-1] == len(enc.layers)
 
 
 def test_same_as_unrolled():
@@ -235,6 +246,46 @@ def test_prelude_feedback():
     assert torch.allclose(layers(x, spatial_dim=time).raw_tensor, x.raw_tensor * 27.0)
 
 
+def test_pass_embedding():
+    # zero at the start: the plain loop; each pass its own vector, all three trained
+    feat, x, time = features()
+    groups = [(1, 1), (2, 3), (1, 1)]
+    plain = rf.build_from_dict(enc_dict(LoopEncoder, conformer, groups=groups), feat)
+    emb = rf.build_from_dict(enc_dict(LoopEncoder, conformer, groups=groups, pass_embedding=True), feat)
+    params = dict(plain.named_parameters())
+    for n, p in emb.named_parameters():
+        if n in params:
+            p.raw_tensor.data.copy_(params[n].raw_tensor.data)
+    assert torch.allclose(run(emb, x, time)[0], run(plain, x, time)[0], atol=1e-5)
+    with global_config_ctx(Config()):
+        rf.init_train_step_run_ctx(train_flag=True)
+        y, _ = emb(x, in_spatial_dim=time)
+    y.raw_tensor.square().sum().backward()
+    grad = emb.layers.inputs["group1"].pass_embedding.weight.raw_tensor.grad
+    assert grad.shape[0] == 3 and all(grad[i].abs().sum() > 0 for i in range(3))
+    # once trained away from zero, the vectors change the output
+    emb.layers.inputs["group1"].pass_embedding.weight.raw_tensor.data.copy_(torch.randn(3, 32))
+    assert not torch.allclose(run(emb, x, time)[0], run(plain, x, time)[0], atol=1e-3)
+
+
+def test_every_pass_feedback():
+    # the prediction is fed back after every pass of every group but the last: before passes 1, 2, 3 and the coda
+    feat, time = Dim(3, name="feat"), Dim(5, name="time")
+    layers = LoopLayers([Identity(feat) for _ in range(3)], groups=[(1, 1), (1, 3), (1, 1)], feedback="every_pass")
+    layers.feedback = lambda v: v * 2.0
+    x = rf.random_normal([time, feat])
+    assert torch.allclose(layers(x, spatial_dim=time).raw_tensor, x.raw_tensor * 3.0**4)
+    # with injection: the pure prelude output x (not x + its prediction), 0.5 x before passes 2 and 3
+    blocks = [Identity(feat) for _ in range(3)]
+    layers = LoopLayers(blocks, groups=[(1, 1), (1, 3), (1, 1)], feedback="every_pass", injection=True)
+    layers.feedback = lambda v: v * 2.0
+    assert torch.allclose(layers(x, spatial_dim=time).raw_tensor, x.raw_tensor * ((3 * 3 + 0.5) * 3 + 0.5) * 3)
+    # a zero feedback is the plain loop
+    layers.feedback = lambda v: v * 0.0
+    plain = LoopLayers([Identity(feat) for _ in range(3)], groups=[(1, 1), (1, 3), (1, 1)], injection=True)
+    assert torch.allclose(layers(x, spatial_dim=time).raw_tensor, plain(x, spatial_dim=time).raw_tensor)
+
+
 def test_aed_train_step():
     # Albert's AED training with CTC losses at the end of every pass, all encoder parameters get a gradient
     aux = [3, 5, 6]
@@ -244,7 +295,13 @@ def test_aed_train_step():
 
 @pytest.mark.parametrize(
     "feedback,aux",
-    [("self_cond", [3, 5, 6]), ("larm", [3, 5, 6]), ("prelude", [3, 5, 6]), ("prelude", [1, 3, 5, 6])],
+    [
+        ("self_cond", [3, 5, 6]),
+        ("larm", [3, 5, 6]),
+        ("prelude", [3, 5, 6]),
+        ("prelude", [1, 3, 5, 6]),
+        ("every_pass", [1, 3, 5, 6]),
+    ],
 )
 def test_aed_train_step_feedback(feedback, aux):
     # the same with the CTC prediction fed back, one CTC head for all; "prelude" with and without a loss on the prelude

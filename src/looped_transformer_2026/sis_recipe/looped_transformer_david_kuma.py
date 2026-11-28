@@ -13,9 +13,13 @@ from looped_transformer_2026.configs import (
     config_aed_packed_muon,
     model_aed_dec6,
     enc_conformer_l16,
-    enc_loop_conformer_2_4x3_2,
-    enc_loop_conformer_2_4x3_2_selfcond,
+    enc_loop_conformer_4_8x3_4,
+    enc_loop_conformer_4_8x3_4_selfcond,
+    enc_loop_conformer_4_8x3_4_selfcond_inj,
+    enc_loop_conformer_4_8x3_4_selfcond_inj_pass,
+    enc_loop_conformer_4_4x3_4x3_4,
 )
+from looped_transformer_2026.encoder import loop_ctc_layers
 from looped_transformer_2026.loop_aed_model import loop_aed_model_def
 from looped_transformer_2026.train import train, recog
 
@@ -48,34 +52,44 @@ def py():
     )
     config["__wandb"] = {"project": "looped-transformer", "mode": "offline", "dir": os.getcwd()}
 
-    # baseline Conformer and its blocks looped, on the same hardware and budget
+    # 1: the baseline Conformer, Albert's CTC losses at 4, 10, 16 with their own heads
     name = "conformer-L16-D1024-spm10k-aedctc-l40s4-20h"
     model_config = {**model_aed_dec6, "enc_build_dict": enc_conformer_l16}
     model = train(name, model_config, config, lr=lr, task=task, hours=20, prefix=f"{prefix}/aed/")
     recog(name, model, task=task, ctc_layer=16, prefix=f"{prefix}/aed/")
 
-    # both loops: one CTC head shared by all CTC losses, the losses at the ends of the 3 passes and the last block
-    loop = {"aux_loss_layers": [6, 10, 14, 16]}
-    name = "loopconformer-2-4x3-2-D1024-spm10k-aedctc-l40s4-20h"
-    model_config = {**model_aed_dec6, "enc_build_dict": enc_loop_conformer_2_4x3_2, "enc_aux_logits_share_weights": True}
-    model = train(name, model_config, config, lr=lr, config_updates=loop, task=task, hours=20, prefix=f"{prefix}/aed/")
-    recog(name, model, task=task, ctc_layer=16, prefix=f"{prefix}/aed/")
-
-    name = "loopconformer-2-4x3-2-selfcond-D1024-spm10k-aedctc-l40s4-20h"
-    model_config = {
-        **model_aed_dec6,
-        "enc_build_dict": enc_loop_conformer_2_4x3_2_selfcond,
-        "enc_aux_logits_share_weights": True,
-    }
-    model = train(
-        name,
-        model_config,
-        config,
-        lr=lr,
-        config_updates=loop,
-        task=task,
-        hours=20,
-        model_def=loop_aed_model_def,
-        prefix=f"{prefix}/aed/",
-    )
-    recog(name, model, task=task, ctc_layer=16, prefix=f"{prefix}/aed/")
+    # 2-7: the same 16 blocks with 32 applications, 20 h each, one CTC head for all CTC losses
+    groups = enc_loop_conformer_4_8x3_4["groups"]
+    at_loops = {"aux_loss_layers": loop_ctc_layers(groups, every_pass=False)}
+    at_passes = {"aux_loss_layers": loop_ctc_layers(groups)}
+    for name, enc, ctc, model_def in [
+        # 2: the loop, CTC after the prelude, the loop and the coda: 4, 28, 32
+        ("loopconformer-4-8x3-4", enc_loop_conformer_4_8x3_4, at_loops, None),
+        # 3: CTC after every pass as well: 4, 12, 20, 28, 32
+        ("loopconformer-4-8x3-4-ctcpass", enc_loop_conformer_4_8x3_4, at_passes, None),
+        # 4: these predictions fed back (self-conditioned CTC)
+        ("loopconformer-4-8x3-4-selfcond", enc_loop_conformer_4_8x3_4_selfcond, at_passes, loop_aed_model_def),
+        # 5: and the prelude output before passes 2 and 3
+        ("loopconformer-4-8x3-4-selfcond-inj", enc_loop_conformer_4_8x3_4_selfcond_inj, at_passes, loop_aed_model_def),
+        # 6: and a learned vector per pass
+        (
+            "loopconformer-4-8x3-4-selfcond-inj-pass",
+            enc_loop_conformer_4_8x3_4_selfcond_inj_pass,
+            at_passes,
+            loop_aed_model_def,
+        ),
+        # 7: the middle as two loops of 4 blocks, CTC after the prelude, each loop and the coda: 4, 16, 28, 32
+        (
+            "loopconformer-4-4x3-4x3-4",
+            enc_loop_conformer_4_4x3_4x3_4,
+            {"aux_loss_layers": loop_ctc_layers(enc_loop_conformer_4_4x3_4x3_4["groups"], every_pass=False)},
+            None,
+        ),
+    ]:
+        name = f"{name}-D1024-spm10k-aedctc-l40s4-20h"
+        model_config = {**model_aed_dec6, "enc_build_dict": enc, "enc_aux_logits_share_weights": True}
+        opts = dict(model_def=model_def) if model_def else {}
+        model = train(
+            name, model_config, config, lr=lr, config_updates=ctc, task=task, hours=20, prefix=f"{prefix}/aed/", **opts
+        )
+        recog(name, model, task=task, ctc_layer=32, prefix=f"{prefix}/aed/")
