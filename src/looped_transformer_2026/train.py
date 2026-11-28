@@ -109,6 +109,8 @@ def returnn_config(task, model_def, train_def, config):
     )
     post = dict_update_deep(post, {**post_config, "log_grad_norm": True})
     post.update({k: v for k, v in SharedPostConfig.items() if k not in config and k not in post})
+    # a key the experiment sets in its config (e.g. torch_dataloader_opts) wins over the base post_config
+    post = {k: v for k, v in post.items() if k not in config}
     res = ReturnnConfigWithNewSerialization(config, post_config=post)
     maybe_add_global_startup_callback_to_post_config(res.config, res.post_config)
     return res, rqmt

@@ -58,9 +58,12 @@ def py():
     model = train(name, model_config, config, lr=lr, task=task, prefix=f"{prefix}/aed/")
     recog(name, model, task=task, prefix=f"{prefix}/aed/")
 
+    # fast Transformer++: the synchronous batch copy-in (~30 ms/step) cost them 95 % computing, pinned in a thread
+    pinned = {"torch_dataloader_opts": {"num_workers": 1, "pin_memory": True, "prefetch_factor": 4}}
+
     name = "trafopp-L16-D1024-spm10k-aedctc-25h"
     model_config = {**model_aed_dec6, "enc_build_dict": enc_trafopp_l16}
-    model = train(name, model_config, config, lr=lr, task=task, prefix=f"{prefix}/aed/")
+    model = train(name, model_config, config, lr=lr, config_updates=pinned, task=task, prefix=f"{prefix}/aed/")
     recog(name, model, task=task, prefix=f"{prefix}/aed/")
 
     # the two Transformer++ of the Conformer's size, the deep one with a CTC loss on its last block as well
@@ -72,7 +75,7 @@ def py():
 
     name = "trafopp-L16-D1408-spm10k-aedctc-25h"
     model_config = {**model_aed_dec6, "enc_build_dict": enc_trafopp_l16_d1408}
-    model = train(name, model_config, config, lr=lr, task=task, prefix=f"{prefix}/aed/")
+    model = train(name, model_config, config, lr=lr, config_updates=pinned, task=task, prefix=f"{prefix}/aed/")
     recog(name, model, task=task, prefix=f"{prefix}/aed/")
 
     # the Conformer's 16 blocks looped to 32 applications, 25 h each as the Conformer above; one CTC head for all losses
