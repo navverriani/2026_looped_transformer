@@ -261,10 +261,10 @@ def test_pass_embedding():
         rf.init_train_step_run_ctx(train_flag=True)
         y, _ = emb(x, in_spatial_dim=time)
     y.raw_tensor.square().sum().backward()
-    grad = emb.layers.inputs["group1"].pass_embedding.weight.raw_tensor.grad
+    grad = emb.layers.inputs["group1"].pass_embedding.raw_tensor.grad
     assert grad.shape[0] == 3 and all(grad[i].abs().sum() > 0 for i in range(3))
     # once trained away from zero, the vectors change the output
-    emb.layers.inputs["group1"].pass_embedding.weight.raw_tensor.data.copy_(torch.randn(3, 32))
+    emb.layers.inputs["group1"].pass_embedding.raw_tensor.data.copy_(torch.randn(3, 32))
     assert not torch.allclose(run(emb, x, time)[0], run(plain, x, time)[0], atol=1e-3)
 
 

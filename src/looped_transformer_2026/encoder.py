@@ -130,9 +130,7 @@ class LoopInput(rf.Module):
         self.film = DepthFiLM(dim) if film else None
         # one learned vector per pass (each pass its own, unlike the LARM clock), zero at the start = the plain loop
         self.pass_dim = Dim(passes, name="pass") if pass_embedding else None
-        self.pass_embedding = rf.Embedding(self.pass_dim, dim) if pass_embedding else None
-        if pass_embedding:
-            self.pass_embedding.weight.initial = 0.0
+        self.pass_embedding = rf.Parameter([self.pass_dim, dim], initial=0.0) if pass_embedding else None
 
     def __call__(self, x, start, p, *, feedback, guess, spatial_dim):
         # x: output of pass p - 1 (the input of the group for p = 0), start: the input of the group
@@ -150,7 +148,8 @@ class LoopInput(rf.Module):
             # the projected prediction of the first group, the same for every pass
             x = x + guess
         if self.pass_embedding is not None:
-            x = x + self.pass_embedding(rf.convert_to_tensor(p, dims=(), sparse_dim=self.pass_dim, device=x.device))
+            # row p by a python int: a static slice, an index tensor would be data-dependent under torch.compile
+            x = x + rf.gather(self.pass_embedding, indices=p, axis=self.pass_dim)
         # as in LARM, the first two passes both get the first clock entry and depth 0
         p = max(p - 1, 0)
         if self.clock is not None:
