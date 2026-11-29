@@ -8,6 +8,33 @@ Separate from the first maze experiments (`taha.md`, `src/looped_transformer_202
 example is given as input and the path is a mask on the grid; here one fixed maze, not given to the model, and the
 path is a sequence.
 
+## Summary (2026-11-29)
+
+Setup as the paper as far as it is described: one 41x41 maze, K = 2 / 7 / 12 subgoals, 15k start-goal pairs per K,
+5% held out, success rate. Not described in the paper, so ours differs: the paths (we use the BFS shortest path, the
+paper adds "controlled detours"), the input encoding, the training budget. One model for all K.
+
+Success in % on the held-out pairs (clean: no held-out pair in training), seed 0, K = 2 / 7 / 12:
+
+| Model | Block applications | K=2 | K=7 | K=12 |
+|---|---|---|---|---|
+| Looped (1 prelude + 2 shared x 4 loops + 1 coda), A | 10 | 39.1 | 60.4 | 65.7 |
+| Looped + self-conditioning + random loops in training, 4 loops | 10 | 59.3 | 76.7 | 81.9 |
+| MDM (10 blocks), 1 sampling step | 10 | 46.8 | 69.3 | 74.0 |
+| MDM, 8 steps | 80 | 73.3 | 89.5 | 93.5 |
+| MDM, 256 steps | 2560 | 84.7 | 96.0 | 97.1 |
+| Paper: MDM / FlexMDM | | 68.4 / 92.3 | 29.3 / 90.4 | 24.2 / 90.0 |
+
+- Self-conditioning (feeding the prediction back into the loop) is the main gain: +16-20 points over A.
+- At equal compute the looped model beats MDM by 7-13 points, with half the parameters (4.5M vs 8.8M).
+- MDM improves with more sampling steps; the looped model converges to a fixed point after 4-6 loops (stable up to
+  64 loops, no further gain). Next idea: hard commitments in the loop (fix the most confident cells, as MDM does).
+- Not comparable to the paper: our MDM is about as good as their FlexMDM, probably because our task has no detours.
+- Open: only seed 0 (run-to-run differences up to about 5 points); seeds 1-2 and 40k steps planned. All runs so far
+  with the plain PyTorch script on a Mac M4; the Sisyphus/RETURNN recipe (below) is tested only on tiny data.
+
+Details of every run and of the problems found (e.g. the held-out overlap): the sections below.
+
 Code: `src/looped_transformer_2026/flexmaze/` (data.py, model.py, train.py), tests: `tests/test_flexmaze.py`. Run:
 
 ```shell
