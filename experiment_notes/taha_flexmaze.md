@@ -14,24 +14,28 @@ Setup as the paper as far as it is described: one 41x41 maze, K = 2 / 7 / 12 sub
 5% held out, success rate. Not described in the paper, so ours differs: the paths (we use the BFS shortest path, the
 paper adds "controlled detours"), the input encoding, the training budget. One model for all K.
 
-Success in % on the held-out pairs (clean: no held-out pair in training), seed 0, K = 2 / 7 / 12:
+Success in % on the held-out pairs (clean: no held-out pair in training), K = 2 / 7 / 12. Looped B and MDM: mean
+(min-max) over seeds 0-2 (Kaggle, 2026-11-30); A: seed 0 only (Mac):
 
 | Model | Block applications | K=2 | K=7 | K=12 |
 |---|---|---|---|---|
-| Looped (1 prelude + 2 shared x 4 loops + 1 coda), A | 10 | 39.1 | 60.4 | 65.7 |
-| Looped + self-conditioning + random loops in training, 4 loops | 10 | 59.3 | 76.7 | 81.9 |
-| MDM (10 blocks), 1 sampling step | 10 | 46.8 | 69.3 | 74.0 |
-| MDM, 8 steps | 80 | 73.3 | 89.5 | 93.5 |
-| MDM, 256 steps | 2560 | 84.7 | 96.0 | 97.1 |
+| Looped (1 prelude + 2 shared x 4 loops + 1 coda), A, seed 0 | 10 | 39.1 | 60.4 | 65.7 |
+| Looped + self-conditioning + random loops in training (B), 4 loops | 10 | 60.2 (57.9-62.1) | 76.9 (75.7-78.8) | 80.8 (78.1-83.5) |
+| MDM (10 blocks), 1 sampling step | 10 | 50.2 (49.6-50.9) | 73.2 (71.7-74.0) | 78.4 (76.5-80.0) |
+| MDM, 8 steps | 80 | 76.3 (74.8-78.4) | 90.4 (89.7-90.8) | 93.6 (93.2-94.1) |
+| MDM, 256 steps | 2560 | 86.3 (86.0-86.7) | 95.6 (94.5-96.9) | 96.9 (96.5-97.1) |
 | Paper: MDM / FlexMDM | | 68.4 / 92.3 | 29.3 / 90.4 | 24.2 / 90.0 |
 
-- Self-conditioning (feeding the prediction back into the loop) is the main gain: +16-20 points over A.
-- At equal compute the looped model beats MDM by 7-13 points, with half the parameters (4.5M vs 8.8M).
+- Self-conditioning (feeding the prediction back into the loop) is the main gain: +16-21 points over A (seed 0).
+- At equal compute the looped model beats MDM, with half the parameters (4.5M vs 8.8M), but the gap shrinks with K:
+  +10.0 / +3.7 / +2.4 points (mean over seeds); per seed B wins at K=2 and K=7 in all 3 seeds, at K=12 in 2 of 3.
+  Seed 0 alone (Mac) overstated the gap (7-13 points).
 - MDM improves with more sampling steps; the looped model converges to a fixed point after 4-6 loops (stable up to
-  64 loops, no further gain). Next idea: hard commitments in the loop (fix the most confident cells, as MDM does).
+  64 loops: 61.9 / 77.8 / 81.2, no further gain). Next idea: hard commitments in the loop (fix the most confident
+  cells, as MDM does).
 - Not comparable to the paper: our MDM is about as good as their FlexMDM, probably because our task has no detours.
-- Open: only seed 0 (run-to-run differences up to about 5 points); seeds 1-2 and 40k steps planned. All runs so far
-  with the plain PyTorch script on a Mac M4; the Sisyphus/RETURNN recipe (below) is tested only on tiny data.
+- Open: A only seed 0; 40k steps planned. Seed 0 on the Mac, seeds 0-2 on Kaggle (plain PyTorch script both); the
+  Sisyphus/RETURNN recipe (below) is tested only on tiny data.
 
 Details of every run and of the problems found (e.g. the held-out overlap): the sections below.
 
@@ -278,3 +282,30 @@ Success in % on held-out pairs (750 per K, standard error about 1.5-1.8 points);
   1 step at K=7/12 (-4.7 / -4.0). The leakage can explain at most about 2 points, so the rest is variance between
   training runs (the batches change with the training set). More seeds are needed for differences below about 5 points.
 - A degrades after 4 loops (39.1 -> 35.9 at K=2, 60.4 -> 55.3 at K=7), B with random loops does not.
+
+### Seeds 0-2 on Kaggle (`--exp final`, B and MDM, 2026-11-29/30)
+
+The same script and configs (`flex-loop-xy-reg-sc-rndk-dd-s{0,1,2}`, `flex-mdm-xy-reg-dd-s{0,1,2}`, 20k steps,
+`dedup_val=True`) on a Kaggle notebook with 2x Tesla T4 (PyTorch 2.11, CUDA), B on one GPU and MDM on the other.
+Training time per run: B 70 min, MDM 50 min (Mac M4: about 3.5 h / 2.5 h). Seed 0 again, to see the hardware effect.
+
+Success in % on held-out pairs, K = 2 / 7 / 12:
+
+| Run | seed 0 (Mac) | seed 0 | seed 1 | seed 2 | mean |
+|---|---|---|---|---|---|
+| B, 4 loops | 59.3 / 76.7 / 81.9 | 57.9 / 76.3 / 80.8 | 60.7 / 75.7 / 78.1 | 62.1 / 78.8 / 83.5 | 60.2 / 76.9 / 80.8 |
+| B, 64 loops | | | | | 61.9 / 77.8 / 81.2 |
+| MDM, 1 step | 46.8 / 69.3 / 74.0 | 50.9 / 74.0 / 76.5 | 50.0 / 74.0 / 78.5 | 49.6 / 71.7 / 80.0 | 50.2 / 73.2 / 78.4 |
+| MDM, 8 steps | 73.3 / 89.5 / 93.5 | | | | 76.3 / 90.4 / 93.6 |
+| MDM, 256 steps | 84.7 / 96.0 / 97.1 | | | | 86.3 / 95.6 / 96.9 |
+
+B minus MDM with 1 step (equal compute), per seed: seed 0 +7.0 / +2.3 / +4.3, seed 1 +10.7 / +1.7 / -0.4,
+seed 2 +12.5 / +7.1 / +3.5.
+
+- Same seed, other hardware: B within 1.4 points of the Mac run, MDM with 1 step 2.5-4.7 points better. The GPU
+  rounding changes the training trajectory, so a run on other hardware acts like a new training seed (same data and
+  batches). The Mac MDM-1 value is below the Kaggle range of all 3 seeds, i.e. it was an unlucky run.
+- The conclusion from seed 0 holds only partly: B is clearly better than MDM at equal compute for K=2 (+10 points)
+  and slightly for K=7 (+4), at K=12 the difference (+2.4) is within the seed spread. MDM with 8 or more steps is
+  clearly better than B with any number of loops.
+- The ranking MDM-256 > MDM-8 > B > MDM-1 holds in every seed and K, except seed 1 at K=12 (B 78.1, MDM-1 78.5).
