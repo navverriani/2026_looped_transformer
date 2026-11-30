@@ -21,7 +21,7 @@ generated path, one block = one Transformer layer on the whole sequence:
 
 | Model | Block applications | K=2 | K=7 | K=12 |
 |---|---|---|---|---|
-| Looped (1 prelude + 2 shared x 4 loops + 1 coda), A | 10 | 46.6 (39.1-50.8) | 66.2 (60.4-73.6) | 71.5 (65.7-76.1) |
+| Looped (1 prelude + 2 shared x 4 loops + 1 coda), A | 10 | 46.6 (39.1-50.8) | 66.2 (60.4-73.6) | 71.6 (65.7-76.1) |
 | Looped + self-conditioning + random loops in training (B), 4 loops | 10 | 60.2 (57.9-62.1) | 76.9 (75.7-78.8) | 80.8 (78.1-83.5) |
 | MDM (10 blocks), 1 sampling step | 10 | 50.2 (49.6-50.9) | 73.2 (71.7-74.0) | 78.4 (76.5-80.0) |
 | MDM, 8 steps | 80 | 76.3 (74.8-78.4) | 90.4 (89.7-90.8) | 93.6 (93.2-94.1) |
@@ -31,30 +31,32 @@ generated path, one block = one Transformer layer on the whole sequence:
 | D, warm1-32 | 128 | 87.5 (85.6-88.7) | 95.8 (94.8-97.1) | 97.2 (95.1-98.3) |
 | Paper: MDM / FlexMDM | | 68.4 / 92.3 | 29.3 / 90.4 | 24.2 / 90.0 |
 
-With detours (the paper's setting in our reconstruction, seed 0): B 0.1 / 0.4 / 1.7, MDM with 256 steps 76.8 / 38.9
-/ 32.5 (the pattern of the paper's MDM), D warm1-64 (256 blocks) 79.2 / 58.3 / 53.7. With 40k instead of 20k steps
-(seed 0, no detours): B 76.7 / 88.7 / 94.0, MDM with 1 step 71.2 / 89.9 / 93.1, with 256 steps 93.6 / 99.1 / 99.2.
+With detours (the paper's setting in our reconstruction, mean over seeds 0-2): MDM with 256 steps 77.7 / 41.4 / 33.5
+(the pattern of the paper's MDM), D warm1-64 (256 blocks) 79.0 / 59.7 / 56.6, D warm1-128 (512 blocks) 91.4 / 64.8 /
+60.0; B (seed 0) 0.1 / 0.4 / 1.7. With 40k instead of 20k steps (seed 0, no detours): B 76.7 / 88.7 / 94.0, MDM with
+1 step 71.2 / 89.9 / 93.1, with 256 steps 93.6 / 99.1 / 99.2, D warm1-32 (128 blocks) 95.2 / 99.5 / 99.9.
 
 - Self-conditioning (feeding the prediction back into the loop) is the main gain of B over A: +14 / +11 / +9 points
   (mean over seeds; seed 0 alone overstated it: +16-21).
 - At equal compute B beats MDM with 1 step, with half the parameters (4.5M vs 8.8M), but the gap shrinks with K:
   +10.0 / +3.7 / +2.4 points at 20k steps, +5.5 / -1.2 / +0.9 at 40k (seed 0). MDM with 8 or more steps is clearly
   better than B with any number of loops; B converges to a fixed point after 4-6 loops.
-- 20k steps are far from converged: 40k steps add 12-20 points to B and to MDM with 1 step (seed 0). All other
-  comparisons here are at 20k steps; D at 40k is not run yet.
+- 20k steps are far from converged: 40k steps add 12-20 points to B and to MDM with 1 step (seed 0). The table is at
+  20k steps; at 40k the ranking is the same (seed 0).
 - Albert's idea (D): B trained with the masking of MDM. Its loops keep helping up to about 16, and with hard decisions
   in one continuous loop (warm1: per step one loop, then the most confident cells are fixed) it is the best model at
-  20k steps: as good as MDM with 2.5-20x fewer block applications (warm1-32 with 128 = MDM with 256 steps = 2560),
-  about 2-16x if the output layer and the self-conditioning feedback are counted too. Without the masked training
-  the hard decisions fail (B: 0-2%).
+  20k and at 40k steps: as good as MDM with 2.5-20x fewer block applications (warm1-32 with 128 = MDM with 256 steps =
+  2560), about 2-16x if the output layer and the self-conditioning feedback are counted too. Without the masked
+  training the hard decisions fail (B: 0-2%). In the continuous loop the most confident cells must be fixed first
+  (random positions: 16 instead of 78% at K=2 with 8 steps); with a new pass per step random positions are better.
 - With detours (several valid paths per pair) one pass fails (B, MDM with 1 step: 0-3%), and MDM shows the pattern of
-  the paper (good at K=2, bad at K=7/12); D with hard decisions is better than MDM at a tenth of the block
-  applications, but far from FlexMDM (about 90).
+  the paper (good at K=2, bad at K=7/12). D with hard decisions is better than MDM (3 seeds) with a tenth to a fifth
+  of the block applications; at K=2 with 128 steps as good as FlexMDM (91.4 vs 92.3), at K=7/12 far from it (65 / 60
+  vs about 90). With detours a new error appears: contiguous paths that skip subgoals (17-39% at K=7/12).
 - Errors (no detours, all models): almost only jumps (the path breaks somewhere), never a wall, subgoals never out of
   order. With many MDM steps the remaining errors at K=2 are mostly paths of the wrong length.
-- Open: D at 40k steps, the detours with seeds 1-2, warm1 in random order, the error analysis of D (all running on
-  Kaggle since 2026-11-30, `--exp albert2`, see the last section); more seeds at 40k. The Sisyphus/RETURNN recipe
-  (below) is tested only on tiny data and has neither the detours nor D yet.
+- Open: more seeds at 40k; why the detours make K=7/12 hard (skipped subgoals) and what would help. The
+  Sisyphus/RETURNN recipe (below) is tested only on tiny data and has neither the detours nor D yet.
 
 Details of every run and of the problems found (e.g. the held-out overlap): the sections below.
 
@@ -420,7 +422,7 @@ Seed 0, no detours, 40k steps, otherwise as the seed runs (B 139 min, MDM 102 mi
 - D, the best model at 20k steps, has no 40k run yet.
 
 A (no self-conditioning, 4 loops), seeds 1-2: 50.8 / 64.7 / 72.8 and 50.0 / 73.6 / 76.1; with seed 0 (Mac, 39.1 /
-60.4 / 65.7) the mean is 46.6 / 66.2 / 71.5. The gain of B over A is +14 / +11 / +9 points; seed 0 alone overstated
+60.4 / 65.7) the mean is 46.6 / 66.2 / 71.6. The gain of B over A is +14 / +11 / +9 points; seed 0 alone overstated
 it. A degrades after 4 loops in all seeds (seeds 1-2 at 8 loops: 46.4 / 66.4 / 72.4).
 
 ### Albert's idea: the looped model trained as a diffusion model (`--exp albert`, Kaggle 2026-11-30)
@@ -516,7 +518,7 @@ the target path:
   93.0 here, 76.3 / 90.4 / 93.6 there): about 1 point of sampling noise.
 - D was not analyzed yet (its runs were in the same session).
 
-### Next runs (`--exp albert2`, started 2026-11-30 on Kaggle, pending)
+### D at 40k steps, detours with seeds 1-2, error analysis of D (`--exp albert2`, Kaggle 2026-11-30)
 
 - `flex-loopdiff-xy-reg-sc-rndk-dd-40k`: D with 40k steps (seed 0), against B and MDM at 40k (above): does D's
   advantage hold when all models are trained longer?
@@ -525,3 +527,84 @@ the target path:
   (`train._GEN_EVAL_2`); the first D runs get these variants from the analysis.
 - Error analysis (`analyze.py`, default variants by mode, `LOOPDIFF_VARIANTS` for D) of the D runs (seeds 0-2, and
   seed 0 with detours), of MDM with detours (seed 0), and of B and MDM at 40k steps.
+
+Kaggle 2x T4, started 09:35 after an hour in the queue, 6.4 h in total. Training: D at 40k 145 min, D with detours
+112-117 min, MDM with detours 78 min; the analysis 1.3 h. Success in % on the held-out pairs, K = 2 / 7 / 12.
+
+D at 40k steps (seed 0; B and MDM at 40k from the section "40k steps"):
+
+| Model, decoding | Block applications | K=2 | K=7 | K=12 |
+|---|---|---|---|---|
+| B, 4 loops | 10 | 76.7 | 88.7 | 94.0 |
+| D, 4 loops | 10 | 76.8 | 95.5 | 97.1 |
+| MDM, 1 step | 10 | 71.2 | 89.9 | 93.1 |
+| D, 16 loops | 34 | 86.1 | 98.4 | 99.3 |
+| D, warm1-8 | 32 | 89.7 | 98.7 | 99.5 |
+| MDM, 8 steps | 80 | 86.7 | 96.1 | 98.1 |
+| D, cold4r-8 | 80 | 88.1 | 98.7 | 99.3 |
+| D, warm1-32 | 128 | 95.2 | 99.5 | 99.9 |
+| D, warm1r-32 (random positions) | 128 | 60.8 | 68.0 | 64.9 |
+| MDM, 32 steps | 320 | 92.1 | 97.7 | 98.9 |
+| MDM, 32 steps, confidence order (analysis) | 320 | 92.5 | 98.7 | 98.8 |
+| MDM, 256 steps | 2560 | 93.6 | 99.1 | 99.2 |
+
+- D's advantage holds at 40k: warm1-8 beats MDM with 8 steps (2.5x fewer block applications), warm1-32 beats MDM with
+  256 steps (20x fewer). In one pass, D with 4 loops equals B at K=2 and is better at K=7/12. Seed 0 only.
+- warm1 saturates at about 64 steps (96.0 / 99.6 / 99.9 at 64 and at 128 steps).
+- MDM in confidence order is as good as in random order at 40k (at 20k slightly worse).
+
+The order of the hard decisions (D at 20k, seeds 0-2, from the analysis, mean (min-max)):
+
+| Decoding | Block applications | K=2 | K=7 | K=12 |
+|---|---|---|---|---|
+| warm1-8, most confident first | 32 | 77.9 (76.8-78.7) | 92.8 (91.6-93.9) | 95.9 (94.8-96.8) |
+| warm1r-8, random positions | 32 | 16.0 (14.0-19.3) | 18.1 (14.7-23.3) | 16.2 (13.3-21.5) |
+| warm1-128 | 512 | 89.0 (86.7-90.8) | 96.2 (95.5-96.7) | 97.4 (96.1-98.1) |
+| warm1r-128 | 512 | 68.7 (66.0-71.9) | 74.7 (72.3-76.9) | 77.9 (75.3-79.5) |
+| cold4-8, most confident first | 80 | 71.0 (69.9-71.9) | 86.8 (85.5-87.5) | 92.1 (89.5-94.1) |
+| cold4r-8, random positions | 80 | 77.1 (75.9-77.7) | 93.2 (92.4-94.0) | 95.2 (94.5-95.9) |
+
+- In the continuous loop the most confident positions must be fixed first; with random positions the paths break
+  (jumps 76-82% with 8 steps). With a new pass per step it is the other way round. Interpretation (not tested): in
+  warm1 there is only one loop between two decisions, so a random position is often not settled yet, and the wrong
+  token stays in the input of all later steps; after a new pass of 4 loops the positions are settled, and the most
+  confident ones are the PAD positions and the ends, which fix the length too early (as for MDM at 20k).
+
+Detours, seeds 0-2 (D seed 0: the variants that its training run did not evaluate from the analysis), mean (min-max):
+
+| Model, decoding | Block applications | K=2 | K=7 | K=12 |
+|---|---|---|---|---|
+| MDM, 8 steps | 80 | 42.7 (39.6-45.5) | 23.8 (22.5-25.3) | 19.8 (18.3-20.7) |
+| MDM, 32 steps | 320 | 69.4 (67.6-70.9) | 38.0 (36.4-39.6) | 29.7 (27.5-31.7) |
+| MDM, 256 steps | 2560 | 77.7 (76.4-80.0) | 41.4 (38.9-42.9) | 33.5 (32.5-34.7) |
+| D, 64 loops, one pass | 130 | 3.1 (2.5-4.1) | 4.8 (4.3-5.7) | 7.6 (6.3-9.7) |
+| D, cold4r-32 | 320 | 70.8 (67.6-73.7) | 44.0 (40.4-46.1) | 38.0 (32.7-41.5) |
+| D, warm1-64 | 256 | 79.0 (75.3-82.5) | 59.7 (58.3-60.7) | 56.6 (53.7-58.3) |
+| D, warm1-128 | 512 | 91.4 (87.5-96.3) | 64.8 (63.6-66.5) | 60.0 (58.8-61.6) |
+| D, warm1r-128 (random positions) | 512 | 68.7 (66.8-70.7) | 42.6 (42.4-42.9) | 36.0 (34.8-36.8) |
+| Paper: MDM / FlexMDM | | 68.4 / 92.3 | 29.3 / 90.4 | 24.2 / 90.0 |
+
+- Seeds 1-2 confirm seed 0. MDM has the pattern of the paper's MDM. D with warm1-128 is better than MDM at every K in
+  every seed, with a fifth of the block applications; with warm1-64 (a tenth) at K=7/12 the worst D seed is at least
+  15 points above the best MDM seed, at K=2 they are about equal. At K=2 D with 128 steps is as good as FlexMDM (91.4
+  vs 92.3), at K=7/12 far from it (64.8 / 60.0 vs about 90).
+- With detours warm1 still improves from 64 to 128 steps (without detours it saturates at 64).
+
+Error analysis with detours (seed 0, % of the held-out pairs, K = 2 / 7 / 12; "order": a contiguous path from g_1 to
+g_K that skips subgoals or visits them out of order; the target length says little here, the paths of a pair differ
+in length):
+
+| Model, decoding | success | jump | ends | order |
+|---|---|---|---|---|
+| MDM, 64 steps | 74 / 40 / 31 | 22 / 32 / 37 | 3 / 4 / 4 | 0 / 24 / 27 |
+| MDM, 32 steps, confidence order | 58 / 34 / 32 | 32 / 26 / 26 | 10 / 6 / 3 | 0 / 33 / 39 |
+| D, cold4r-32 | 68 / 40 / 33 | 30 / 39 / 42 | 3 / 3 / 3 | 0 / 18 / 23 |
+| D, warm1-128 | 91 / 64 / 59 | 9 / 19 / 16 | 1 / 1 / 2 | 0 / 17 / 23 |
+
+- With detours a new kind of error appears: skipped subgoals ("order", 17-39% at K=7/12; without detours 0). With
+  the jumps, this is why K=7/12 are hard: the more subgoals, the more chances to skip one. FlexMDM reaches 90% at
+  K=12, so it does not have this problem.
+
+Without detours: D has the same error structure as B and MDM (almost only jumps, no walls, no skipped subgoals). B at
+40k with hard decisions: 0-2%, as at 20k. MDM at 40k with 64 steps: 91 / 98 / 99 success and 92 / 99 / 99% of the
+paths with the target length, so at K=2 the remaining errors are again mostly the length.
