@@ -163,6 +163,15 @@ for _seed in range(3):
 EXPERIMENTS[f"{_D}-det-s0"] = _clean(_D, seed=0, **_DETOURS)
 GROUPS["albert"] = [f"{_D}-dd-s{s}" for s in range(3)] + [f"{_D}-det-s0"]
 
+# After the first D runs (2026-11-30): D with 40k steps (as "long"), D and MDM with detours for seeds 1-2; the
+# continuous loop also in random order (warm1r) and with 128 steps (with detours warm1 still improved at 64)
+_GEN_EVAL_2 = _GEN_EVAL + ("warm1r-8", "warm1r-32", "warm1r-64", "warm1-128", "warm1r-128")
+EXPERIMENTS[f"{_D}-dd-40k"] = _clean(_D, steps=40_000, gen_eval=_GEN_EVAL_2)
+for _seed in (1, 2):
+    EXPERIMENTS[f"{_D}-det-s{_seed}"] = _clean(_D, seed=_seed, gen_eval=_GEN_EVAL_2, **_DETOURS)
+    EXPERIMENTS[f"flex-mdm-xy-reg-det-s{_seed}"] = _clean("flex-mdm-xy-reg", seed=_seed, **_DETOURS)
+GROUPS["albert2"] = [f"{_D}-dd-40k"] + [f"{b}-det-s{s}" for s in (1, 2) for b in (_D, "flex-mdm-xy-reg")]
+
 
 def default_device() -> str:
     if torch.cuda.is_available():

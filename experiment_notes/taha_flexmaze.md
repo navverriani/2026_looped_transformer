@@ -52,7 +52,8 @@ With detours (the paper's setting in our reconstruction, seed 0): B 0.1 / 0.4 / 
   applications, but far from FlexMDM (about 90).
 - Errors (no detours, all models): almost only jumps (the path breaks somewhere), never a wall, subgoals never out of
   order. With many MDM steps the remaining errors at K=2 are mostly paths of the wrong length.
-- Open: D at 40k steps, more seeds for 40k and the detours, warm1 with random order. The Sisyphus/RETURNN recipe
+- Open: D at 40k steps, the detours with seeds 1-2, warm1 in random order, the error analysis of D (all running on
+  Kaggle since 2026-11-30, `--exp albert2`, see the last section); more seeds at 40k. The Sisyphus/RETURNN recipe
   (below) is tested only on tiny data and has neither the detours nor D yet.
 
 Details of every run and of the problems found (e.g. the held-out overlap): the sections below.
@@ -514,3 +515,13 @@ the target path:
 - The analysis samples other random orders for MDM than the evaluation at the end of training (8 steps: 75.4 / 89.4 /
   93.0 here, 76.3 / 90.4 / 93.6 there): about 1 point of sampling noise.
 - D was not analyzed yet (its runs were in the same session).
+
+### Next runs (`--exp albert2`, started 2026-11-30 on Kaggle, pending)
+
+- `flex-loopdiff-xy-reg-sc-rndk-dd-40k`: D with 40k steps (seed 0), against B and MDM at 40k (above): does D's
+  advantage hold when all models are trained longer?
+- `flex-loopdiff-xy-reg-sc-rndk-det-s1`, `-s2` and `flex-mdm-xy-reg-det-s1`, `-s2`: the detours with seeds 1-2.
+- The new D runs evaluate the continuous loop also in random order (`warm1r-<S>`) and with 128 steps
+  (`train._GEN_EVAL_2`); the first D runs get these variants from the analysis.
+- Error analysis (`analyze.py`, default variants by mode, `LOOPDIFF_VARIANTS` for D) of the D runs (seeds 0-2, and
+  seed 0 with detours), of MDM with detours (seed 0), and of B and MDM at 40k steps.

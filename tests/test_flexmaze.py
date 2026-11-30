@@ -332,3 +332,17 @@ def test_failure_kinds():
     wall = next((r, c) for r in range(SIDE) for c in range(SIDE) if g[r, c] == 1)
     assert failure_kind(g, subgoals, path + [wall]) == "wall"
     assert failure_kind(g, [subgoals[0], subgoals[2], subgoals[1], subgoals[-1]], path) == "order"
+
+
+def test_next_runs_and_analysis_variants():
+    from looped_transformer_2026.flexmaze import analyze
+    from looped_transformer_2026.flexmaze.train import EXPERIMENTS, GROUPS, gen_variant
+
+    assert all(name in EXPERIMENTS for name in GROUPS["albert2"])
+    _, cfg = EXPERIMENTS["flex-loopdiff-xy-reg-sc-rndk-dd-40k"]
+    assert cfg.steps == 40_000 and cfg.mode == "loopdiff" and cfg.dedup_val and "warm1r-32" in cfg.gen_eval
+    _, cfg = EXPERIMENTS["flex-mdm-xy-reg-det-s2"]
+    assert cfg.mode == "mdm" and cfg.seed == 2 and cfg.paths_per_pair == 10 and cfg.mdm_eval_steps
+    assert gen_variant("warm1r-32") == dict(warm=True, loops_per_step=1, confidence=False, steps=32)
+    for v in analyze.LOOPDIFF_VARIANTS + tuple(EXPERIMENTS["flex-loopdiff-xy-reg-sc-rndk-det-s1"][1].gen_eval):
+        assert v.isdigit() or gen_variant(v)

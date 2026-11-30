@@ -6,7 +6,8 @@ for MDM).
     PYTHONPATH=src python -m looped_transformer_2026.flexmaze.analyze --runs ~/maze_runs --out ~/maze_runs/analysis
 
 ``--runs``: searched recursively for run directories (``results.json`` and ``model.pt`` of ``train.run``). Per run
-``<out>/<name>.json``, and all in ``<out>/summary.txt``.
+``<out>/<name>.json``, and all in ``<out>/summary.txt``. Default variants by the mode of the run: ``LOOPED_VARIANTS``
+(B, A), ``LOOPDIFF_VARIANTS`` (D, Albert's idea), ``MDM_VARIANTS``.
 """
 
 from __future__ import annotations
@@ -28,6 +29,10 @@ from .train import TrainConfig, build_data, default_device, predict
 KINDS = ("success", "empty", "wall", "jump", "ends", "order")
 LOOPED_VARIANTS = ("4", "64", "cold4-4", "cold4-8", "cold4-32", "warm1-8", "warm1-32")
 MDM_VARIANTS = ("argmax-1", "argmax-8", "argmax-64", "conf-1", "conf-2", "conf-4", "conf-8", "conf-16", "conf-32")
+# D: one pass, a new pass per step in confidence vs. random order, the continuous loop in both orders
+LOOPDIFF_VARIANTS = ("4", "16", "64", "cold4-8", "cold4r-8", "cold4r-32", "warm1-8", "warm1-32", "warm1-64",
+                     "warm1-128", "warm1r-8", "warm1r-32", "warm1r-64", "warm1r-128")
+DEFAULT_VARIANTS = {"mdm": MDM_VARIANTS, "loopdiff": LOOPDIFF_VARIANTS}
 
 
 def failure_kind(grid, subgoals: Sequence, path: Sequence) -> str:
@@ -68,7 +73,7 @@ def kind_stats(grid, examples, paths) -> dict:
 def analyze_run(run_dir: str, device: str, variants: Sequence[str] = ()) -> dict:
     summary = json.load(open(os.path.join(run_dir, "results.json")))
     cfg = TrainConfig(**summary["train"])
-    variants = list(variants) or list(MDM_VARIANTS if cfg.mode == "mdm" else LOOPED_VARIANTS)
+    variants = list(variants) or list(DEFAULT_VARIANTS.get(cfg.mode, LOOPED_VARIANTS))
     grid, canvas_len, _, val = build_data(cfg)
     model = LoopedSeqModel(SeqModelConfig(**summary["model"]), canvas_len).to(device)
     model.load_state_dict(torch.load(os.path.join(run_dir, "model.pt"), map_location=device))
@@ -100,7 +105,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", required=True, help="directory, searched recursively for runs")
     parser.add_argument("--names", help="comma-separated run names (default: all found)")
-    parser.add_argument("--variants", help="comma-separated (default: LOOPED_VARIANTS or MDM_VARIANTS)")
+    parser.add_argument("--variants", help="comma-separated (default: DEFAULT_VARIANTS by mode, else LOOPED_VARIANTS)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--device", default=default_device())
     args = parser.parse_args()
