@@ -179,4 +179,48 @@ which the budget training took from it. GPU memory and sec/step are from the tra
 - `-larm-rndLoops` runs without the CUDA graph, so it is 2.2 times slower and gets less than half the epochs in
   the same budget.
 - The half batch uses less than half of the GPU memory. The full batch of the H100 config was not tried.
-- No results yet: the trainings run until about 2026-11-30.
+
+### Results
+
+All trainings finished on 2026-11-30 without errors. WER [%] of the last epoch (no checkpoint averaging), from the
+result files in `output/looped-transformer/aed/<name>/` on Kuma. One training run per model.
+
+- CTC: greedy, CTC output after the last layer (`ctc-res.txt`). The main measure.
+- AED resc.: AED rescoring of the CTC n-best list (`aed+ctc/rescore-res.txt`).
+- AED+CTC: joint first-pass search, AED scale tuned on dev-other (`aed+ctc/recog-1stpass-res.txt`).
+- Train time: `train_time_hours`. Less than 55h, because the timing run measured more time per epoch than the
+  training then needed.
+
+| Model (`...-l40s-55h`)          | epochs | train time | CTC dev-clean | dev-other | test-clean | test-other | AED resc. dev-other | test-other | AED+CTC dev-other | test-other |
+| ------------------------------- | ------ | ---------- | ------------- | --------- | ---------- | ---------- | ------------------- | ---------- | ----------------- | ---------- |
+| conformer-L16 (baseline)        | 81     | 52.8 h     | 2.22          | 4.89      | 2.44       | 5.22       | 4.21                | 4.54       | 4.13              | 4.44       |
+| loop-P2-S4x3-C2                 | 88     | 51.7 h     | 2.40          | 5.02      | 2.40       | 5.35       | 4.40                | 4.65       | 4.27              | 4.57       |
+| loop-P2-S4x3-C2 -inj            | 88     | 51.8 h     | 2.27          | 5.08      | 2.54       | 5.49       | 4.41                | 4.69       | 4.29              | 4.58       |
+| loop-P2-S4x3-C2 -selfcond       | 85     | 51.9 h     | 2.26          | 5.01      | 2.41       | 5.31       | 4.48                | 4.68       | 4.38              | 4.61       |
+| loop-P2-S4x3-C2 -larm           | 84     | 51.5 h     | 2.26          | 4.91      | 2.44       | 5.25       | 4.37                | 4.60       | 4.28              | 4.52       |
+| loop-P2-S4x3-C2 -larm-rndLoops  | 38     | 48.8 h     | 2.76          | 6.02      | 2.90       | 6.24       | 5.06                | 5.31       | 4.87              | 5.03       |
+
+`-larm-rndLoops` with other numbers of loops in recog, CTC greedy (`ctc-loops<N>-res.txt`):
+
+| Loops | layers applied | dev-clean | dev-other | test-clean | test-other |
+| ----- | -------------- | --------- | --------- | ---------- | ---------- |
+| 1     | 8              | 2.95      | 7.13      | 3.14       | 7.19       |
+| 2     | 12             | 2.77      | 6.07      | 2.92       | 6.30       |
+| 3     | 16             | 2.76      | 6.02      | 2.90       | 6.24       |
+| 4     | 20             | 2.75      | 6.03      | 2.89       | 6.21       |
+| 5     | 24             | 2.72      | 6.03      | 2.90       | 6.22       |
+| 6     | 28             | 2.74      | 6.06      | 2.89       | 6.21       |
+
+- With the same number of applied layers and half the layer parameters, the looped encoders are close to the
+  baseline with greedy CTC: 4.91 to 5.08 against 4.89 on dev-other. `-larm` is the closest. Differences of this
+  size are small for single runs.
+- With the decoder the baseline is ahead on dev-other: 4.21 against 4.37 to 4.48 with AED rescoring, 4.13
+  against 4.27 to 4.38 with the joint search.
+- Among the looped variants on dev-other with greedy CTC: input injection alone does not help (5.08 against
+  5.02), self-conditioning alone neither (5.01), the LARM combination is the best (4.91).
+- `-larm-rndLoops` is about 1.1 absolute worse than `-larm` (6.02 against 4.91 on dev-other). It had 38 instead
+  of 84 epochs, so this does not separate the random number of loops from the shorter training.
+- Number of loops in recog: the second loop gives most of the gain (7.13 to 6.07), the third a little
+  (6.02), more than three change nothing (6.03 to 6.06). More loops do not hurt, and do not help either.
+- For comparison, David's baseline on a H100 with the full batch (25h budget, 82 epochs) has 4.81 on dev-other
+  with greedy CTC (his status report of 2026-11-30). Ours has 4.89 with 81 epochs and half the batch.
