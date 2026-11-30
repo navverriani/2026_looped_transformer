@@ -12,6 +12,10 @@ pairs: success rate (the paper's metric), and the share of exactly the BFS path.
   are never masked. No time conditioning (MDLM: not needed for masked diffusion; the paper's DiT has it).
   Sampling as in the paper with 256 steps: start from all MASK, in the step from t to s every masked position is
   unmasked with probability (t - s) / t, its token drawn from the model (``sample``) or the argmax (``argmax``).
+  Optionally also in confidence order (``mdm_conf_steps``).
+- The looped model trained with the forward process of MDM (``mode="loopdiff"``, Albert's idea): the input canvas
+  masked as for MDM, several loops, cross-entropy on the masked positions. Looped models can also be evaluated with
+  the generation with hard decisions (``gen_eval``, ``model.generate``).
 
 Run, from the repo root:
 
@@ -27,16 +31,28 @@ import contextlib
 import json
 import math
 import os
+import re
 import time
 from dataclasses import asdict, dataclass, replace
-from typing import Dict, Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-from .data import KS, MASK, MAX_SUBGOALS, decode_path, diameter, encode, get_maze, is_success, make_examples
-from .model import LoopedSeqModel, SeqModelConfig
+from .data import (
+    KS,
+    MASK,
+    MAX_SUBGOALS,
+    decode_path,
+    diameter,
+    encode,
+    get_maze,
+    is_success,
+    make_example_groups,
+    make_examples,
+)
+from .model import LoopedSeqModel, SeqModelConfig, commit_step
 
 
 @dataclass
@@ -57,8 +73,20 @@ class TrainConfig:
     # drop training examples whose start/goal pair (either direction, any K) is held out: the BFS target path of a
     # pair is the same for all K, so without this about 7% of the held-out pairs have their path in training
     dedup_val: bool = False
+    # detours (``data.make_example_groups``): per pair the shortest path and up to this many - 1 longer paths, each
+    # one training example; held out by pair, evaluated on one random path of each held-out pair
+    paths_per_pair: int = 1
+    max_path_len: Optional[int] = None  # canvas length; default: the diameter of the maze; longer paths are dropped
     mdm_eval_steps: Sequence[int] = ()  # MDM: if set, evaluate with argmax at these numbers of sampling steps
-    mode: str = "looped"  # or "mdm"
+    # MDM: also with argmax in confidence order at these numbers of steps (the schedule of ``model.commit_step``)
+    mdm_conf_steps: Sequence[int] = ()
+    # looped: also the generation with hard decisions (``model.generate``): "cold<l>-<S>" (every step a new pass of
+    # l loops), "warm<l>-<S>" (one continuous loop, l loops per step), S steps; "r" after l: random positions
+    # instead of the most confident ones (e.g. "cold4r-8")
+    gen_eval: Sequence[str] = ()
+    # "looped"; "mdm"; "loopdiff": the looped model trained as masked diffusion (the canvas masked as in MDM,
+    # cross-entropy on the masked positions; Albert's looped Transformer with the forward process of a diffusion LM)
+    mode: str = "looped"
     mdm_t_min: float = 0.02
     mdm_steps: int = 256  # sampling steps, as in the paper
     eval_loops: Sequence[int] = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32)
@@ -67,6 +95,10 @@ class TrainConfig:
 
 _xy_reg = dict(structured_emb=True, dropout=0.1)
 _reg = dict(lr=5e-4, ema_decay=0.999)
+# generation with hard decisions: cold4 = a step costs as one MDM step (1 + 2 x 4 + 1 = 10 block applications),
+# warm1 = 4 block applications per step (prelude, 2 shared, coda)
+_GEN_EVAL = ("cold4-2", "cold4-4", "cold4-8", "cold4-16", "cold4-32", "cold4r-8", "cold4r-32",
+             "warm1-4", "warm1-8", "warm1-16", "warm1-32", "warm1-64")
 EXPERIMENTS = {
     # 1 prelude + 2 shared blocks x 4 loops + 1 coda = 10 block applications (the paper's DiT: 8 layers)
     "flex-loop": (SeqModelConfig(), TrainConfig()),
@@ -86,6 +118,13 @@ EXPERIMENTS = {
     # C: masked diffusion with the same data, budget, embeddings and regularization; 10 distinct blocks
     "flex-mdm-xy-reg": (SeqModelConfig(**_xy_reg, num_shared=8, num_loops=1, injection=False, state_norm=False),
                         TrainConfig(**_reg, mode="mdm")),
+    # D (Albert, Slack 2026-11-22): B trained with the forward process of masked diffusion (the canvas partly given),
+    # several loops per step; evaluated from the empty canvas (loops) and with hard decisions (gen_eval)
+    "flex-loopdiff-xy-reg-sc-rndk": (
+        SeqModelConfig(**_xy_reg, self_cond=True),
+        TrainConfig(**_reg, mode="loopdiff", aux_weight=0.2, min_train_loops=2, max_train_loops=12, num_backprop=4,
+                    eval_loops=(1, 2, 3, 4, 6, 8, 12, 16, 32, 64), gen_eval=_GEN_EVAL),
+    ),
 }
 GROUPS = {"improve": ["flex-loop-xy-reg", "flex-loop-xy-reg-sc", "flex-mdm-xy-reg"]}
 
@@ -110,6 +149,20 @@ for _base in _FINAL_BASES[1:]:
 GROUPS["final"] = [f"{b}-dd-s{s}" for s in range(3) for b in _FINAL_BASES]
 GROUPS["long"] = [f"{b}-dd-40k" for b in _FINAL_BASES[1:]]
 
+# Detours as in the paper (xlm-core's reconstruction, see ``data.make_example_groups``): up to 10 paths per pair,
+# canvas of 128 (99.5% of the paths fit, the longer ones are dropped); the looped model B and MDM
+_DETOURS = dict(paths_per_pair=10, max_path_len=128)
+for _base in _FINAL_BASES[1:]:
+    EXPERIMENTS[f"{_base}-det-s0"] = _clean(_base, seed=0, **_DETOURS)
+GROUPS["detours"] = [f"{b}-det-s0" for b in _FINAL_BASES[1:]]
+
+# D (Albert's idea), as "final" (3 seeds, clean held-out pairs) and with detours
+_D = "flex-loopdiff-xy-reg-sc-rndk"
+for _seed in range(3):
+    EXPERIMENTS[f"{_D}-dd-s{_seed}"] = _clean(_D, seed=_seed)
+EXPERIMENTS[f"{_D}-det-s0"] = _clean(_D, seed=0, **_DETOURS)
+GROUPS["albert"] = [f"{_D}-dd-s{s}" for s in range(3)] + [f"{_D}-det-s0"]
+
 
 def default_device() -> str:
     if torch.cuda.is_available():
@@ -132,9 +185,19 @@ def start_goal(subgoals) -> frozenset:
 def build_data(cfg: TrainConfig):
     """:return: maze, canvas length, train (inputs, targets), val examples per K (list of (subgoals, path))"""
     grid = get_maze()
-    canvas_len = diameter(grid)
+    longest_shortest = diameter(grid)
+    canvas_len = cfg.max_path_len or longest_shortest
+    assert canvas_len >= longest_shortest, "the canvas must fit every shortest path"
     train, val = {}, {}
     for k in KS:
+        if cfg.paths_per_pair > 1:
+            groups = make_example_groups(grid, k, cfg.pairs_per_k, seed=cfg.seed * 1000 + k,
+                                         paths_per_pair=cfg.paths_per_pair, max_len=canvas_len)
+            num_val = int(round(cfg.val_frac * len(groups)))
+            pick = np.random.default_rng(cfg.seed * 1000 + k)  # the evaluated path of each held-out pair
+            train[k] = [ex for group in groups[:-num_val] for ex in group]
+            val[k] = [group[pick.integers(len(group))] for group in groups[-num_val:]]
+            continue
         examples = make_examples(grid, k, cfg.pairs_per_k, seed=cfg.seed * 1000 + k)
         num_val = int(round(cfg.val_frac * len(examples)))
         train[k], val[k] = examples[:-num_val], examples[-num_val:]
@@ -221,6 +284,22 @@ def mdm_sample(model, inp: torch.Tensor, canvas_len: int, steps: int, greedy: bo
     return x[:, -canvas_len:]
 
 
+@torch.no_grad()
+def mdm_sample_confident(model, inp: torch.Tensor, canvas_len: int, steps: int) -> torch.Tensor:
+    """
+    MDM with argmax in confidence order: in every step, the most confident masked positions get their argmax token,
+    the same number per step (``model.commit_step``, as the looped generation with hard decisions).
+
+    :return: canvas tokens [B, canvas_len]
+    """
+    x = inp.clone()
+    x[:, -canvas_len:] = MASK
+    for i in range(steps):
+        canvas = commit_step(x[:, -canvas_len:], model(x), steps - i, confidence=True)
+        x = torch.cat([x[:, :-canvas_len], canvas], dim=1)
+    return x[:, -canvas_len:]
+
+
 def _mdm_variant(variant: str, cfg: TrainConfig) -> tuple:
     """:return: (sampling steps, greedy) of an MDM eval variant: "sample", "argmax" (cfg.mdm_steps) or "argmax-<n>\""""
     if variant.startswith("argmax-"):
@@ -228,32 +307,69 @@ def _mdm_variant(variant: str, cfg: TrainConfig) -> tuple:
     return cfg.mdm_steps, variant == "argmax"
 
 
-@torch.no_grad()
-def evaluate(model, grid, examples, canvas_len: int, cfg: TrainConfig, device: str) -> Dict[str, dict]:
-    """:return: {variant: {"success": ..., "bfs_path": ...}}, variants: numbers of loops, or MDM sampling modes"""
-    model.eval()
+def gen_variant(variant: str) -> dict:
+    """The options of ``model.generate`` for a variant of ``TrainConfig.gen_eval``, e.g. "cold4-8", "warm1r-16"."""
+    m = re.fullmatch(r"(cold|warm)(\d+)(r?)-(\d+)", variant)
+    assert m, f"unknown generation variant {variant!r}"
+    return dict(warm=m.group(1) == "warm", loops_per_step=int(m.group(2)), confidence=not m.group(3),
+                steps=int(m.group(4)))
+
+
+def eval_variants(cfg: TrainConfig) -> List[str]:
     if cfg.mode == "mdm":
         variants = [f"argmax-{n}" for n in cfg.mdm_eval_steps] or ["sample", "argmax"]
-    else:
-        variants = [str(k) for k in cfg.eval_loops]
-    success = {v: 0 for v in variants}
-    exact = {v: 0 for v in variants}
+        return variants + [f"conf-{n}" for n in cfg.mdm_conf_steps]
+    return [str(k) for k in cfg.eval_loops] + list(cfg.gen_eval)
+
+
+@torch.no_grad()
+def predict(model, examples, canvas_len: int, cfg: TrainConfig, device: str,
+            variants: Optional[Sequence[str]] = None) -> Dict[str, List[list]]:
+    """
+    :param variants: default ``eval_variants(cfg)``: for looped models numbers of loops (from the empty canvas) or
+        ``gen_eval`` variants, for MDM "sample", "argmax", "argmax-<n>", "conf-<n>"
+    :return: {variant: the predicted path of every example}
+    """
+    model.eval()
+    variants = list(variants or eval_variants(cfg))
+    out = {v: [] for v in variants}
     generator = torch.Generator().manual_seed(1234)
     batch_size = 750 if cfg.mode == "mdm" else 128
     for i in range(0, len(examples), batch_size):
         batch = examples[i : i + batch_size]
         inp = torch.from_numpy(np.stack([encode(s, p, canvas_len)[0] for s, p in batch])).to(device)
+        preds = {}
         if cfg.mode == "mdm":
-            preds = {v: mdm_sample(model, inp, canvas_len, *_mdm_variant(v, cfg), generator) for v in variants}
+            for v in variants:
+                if v.startswith("conf-"):
+                    preds[v] = mdm_sample_confident(model, inp, canvas_len, int(v.split("-")[1]))
+                else:
+                    preds[v] = mdm_sample(model, inp, canvas_len, *_mdm_variant(v, cfg), generator)
         else:
-            preds = {str(k): logits.argmax(-1) for k, logits in model(inp, decode_at=cfg.eval_loops).items()}
-        for v, pred in preds.items():
-            for (subgoals, path), tokens in zip(batch, pred.cpu().numpy()):
-                out = decode_path(tokens)
-                success[v] += is_success(grid, subgoals, out)
-                exact[v] += out == list(path)
+            loops = [int(v) for v in variants if v.isdigit()]
+            if loops:
+                preds.update({str(k): logits.argmax(-1) for k, logits in model(inp, decode_at=loops).items()})
+            for v in variants:
+                if not v.isdigit():
+                    preds[v] = model.generate(inp, **gen_variant(v), generator=generator)
+        for v in variants:
+            out[v].extend(decode_path(tokens) for tokens in preds[v].cpu().numpy())
     model.train()
-    return {v: {"success": success[v] / len(examples), "bfs_path": exact[v] / len(examples)} for v in variants}
+    return out
+
+
+@torch.no_grad()
+def evaluate(model, grid, examples, canvas_len: int, cfg: TrainConfig, device: str) -> Dict[str, dict]:
+    """
+    :return: {variant: {"success": ..., "bfs_path": ...}}, variants: ``eval_variants(cfg)``;
+        "bfs_path": the share of exactly the target path of the example (with detours: the one evaluated path)
+    """
+    paths = predict(model, examples, canvas_len, cfg, device)
+    return {
+        v: {"success": sum(is_success(grid, s, p) for (s, _), p in zip(examples, ps)) / len(examples),
+            "bfs_path": sum(p == list(path) for (_, path), p in zip(examples, ps)) / len(examples)}
+        for v, ps in paths.items()
+    }
 
 
 def run(name: str, model_cfg: SeqModelConfig, cfg: TrainConfig, *, device: str, out_dir: str) -> dict:
@@ -283,6 +399,17 @@ def run(name: str, model_cfg: SeqModelConfig, cfg: TrainConfig, *, device: str, 
             x, mask = mdm_mask(x, y, t)
             logits = model(x)
             loss = F.cross_entropy(logits[mask], y[mask])
+            acc_on = mask
+        elif cfg.mode == "loopdiff":
+            # Albert's idea: the input as in masked diffusion (the canvas partly given), several loops as B
+            k = int(loop_rng.integers(cfg.min_train_loops, cfg.max_train_loops + 1)) if cfg.max_train_loops else None
+            t = cfg.mdm_t_min + (1 - cfg.mdm_t_min) * torch.rand(len(idx), device=device)
+            x, mask = mdm_mask(x, y, t)
+            logits, intermediate = model(x, num_loops=k, num_backprop=cfg.num_backprop, return_intermediate=True)
+            loss = F.cross_entropy(logits[mask], y[mask])
+            if cfg.aux_weight and intermediate:
+                aux = sum(F.cross_entropy(lg[mask], y[mask]) for lg in intermediate)
+                loss = loss + cfg.aux_weight * aux / len(intermediate)
             acc_on = mask
         else:
             k = int(loop_rng.integers(cfg.min_train_loops, cfg.max_train_loops + 1)) if cfg.max_train_loops else None

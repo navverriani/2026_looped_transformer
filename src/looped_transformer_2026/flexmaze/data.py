@@ -14,7 +14,11 @@ Not stated in the paper, chosen here:
 
 - Start and goal: two distinct valid cells, uniformly at random.
 - The chosen path: the BFS shortest path (fixed neighbor order). The paper adds "controlled detours" (up to 10 paths
-  per pair) without describing them; not done here, so the training target is unique.
+  per pair) without describing them; by default not done here, so the training target is unique.
+- Optionally the detours (``make_example_groups``): as reconstructed by xlm-core (github.com/dhruvdcoder/xlm-core,
+  ``xlm/tasks/maze/generate.py``) from Zhang et al. 2026 (arXiv 2606.02133, App. D.1, "follows the setting used by
+  FlexMDM"): a random segment of the shortest path replaced by the shortest way between its ends that avoids the
+  rest of the path, if that is longer. Each path is one example with its own subgoals.
 - Tokens: one token per grid position (row * 41 + col), so invalid cells can be predicted and are counted as failures.
 - Sequence layout (for the looped model): 12 subgoal slots (unused ones PAD), SEP, then a canvas of fixed length
   ``max_path_len`` that the model fills with the path, then PAD.
@@ -159,6 +163,90 @@ def make_examples(grid: np.ndarray, k: int, num: int, seed: int) -> List[Tuple[L
         idx = sorted(rng.sample(range(1, len(path) - 1), k - 2))
         out.append(([path[0]] + [path[i] for i in idx] + [path[-1]], path))
     return out
+
+
+def adjacency(grid: np.ndarray) -> Dict[Cell, List[Cell]]:
+    """The valid neighbors of every valid cell (fixed order)."""
+    adj = {}
+    for r, c in valid_cells(grid):
+        adj[(r, c)] = [(r + dr, c + dc) for dr, dc in _DIRS
+                       if 0 <= r + dr < SIDE and 0 <= c + dc < SIDE and grid[r + dr, c + dc] == 0]
+    return adj
+
+
+def path_avoiding(adj: Dict[Cell, List[Cell]], start: Cell, goal: Cell, blocked, rng: random.Random) -> List[Cell]:
+    """A BFS shortest path from start to goal through cells not in ``blocked`` (random neighbor order), [] if none."""
+    parent = {start: None}
+    queue = deque([start])
+    while queue and goal not in parent:
+        cell = queue.popleft()
+        nbrs = list(adj[cell])
+        rng.shuffle(nbrs)
+        for nxt in nbrs:
+            if nxt not in parent and nxt not in blocked:
+                parent[nxt] = cell
+                queue.append(nxt)
+    if goal not in parent:
+        return []
+    path, pos = [], goal
+    while pos is not None:
+        path.append(pos)
+        pos = parent[pos]
+    return path[::-1]
+
+
+def detour_paths(adj: Dict[Cell, List[Cell]], path: Sequence[Cell], count: int, rng: random.Random, max_len: int,
+                 max_attempts: int = 500) -> List[List[Cell]]:
+    """
+    Up to ``count`` distinct longer simple paths with the ends of ``path``, as xlm-core's ``alternative_simple_paths``:
+    a random segment path[i..j] (j >= i + 2) replaced by a shortest way from path[i] to path[j] through no other cell
+    of the path, if that is longer than the segment. Paths with more than ``max_len`` cells are not kept.
+    """
+    path = list(path)
+    if count <= 0 or len(path) < 3:
+        return []
+    on_path = set(path)
+    seen, out = {tuple(path)}, []
+    for _ in range(max_attempts):
+        if len(out) >= count:
+            break
+        i = rng.randrange(0, len(path) - 2)
+        j = rng.randrange(i + 2, len(path))
+        detour = path_avoiding(adj, path[i], path[j], on_path - {path[i], path[j]}, rng)
+        if not detour or len(detour) <= j - i + 1:
+            continue
+        cand = path[:i] + detour + path[j + 1 :]
+        if len(cand) > max_len or len(set(cand)) != len(cand) or tuple(cand) in seen:
+            continue
+        seen.add(tuple(cand))
+        out.append(cand)
+    return out
+
+
+def make_example_groups(grid: np.ndarray, k: int, num_pairs: int, seed: int, paths_per_pair: int,
+                        max_len: int) -> List[List[Tuple[List[Cell], List[Cell]]]]:
+    """
+    With detours: per start-goal pair, the examples (subgoals, path) of its paths, the BFS shortest path (as
+    ``make_examples``) and up to ``paths_per_pair - 1`` detours (``detour_paths``); the subgoals of each path are its
+    ends and k-2 distinct cells of it, uniformly at random, in path order.
+
+    :return: ``num_pairs`` groups, one per pair
+    """
+    rng = random.Random(seed)
+    cells = valid_cells(grid)
+    adj = adjacency(grid)
+    groups = []
+    while len(groups) < num_pairs:
+        start, goal = rng.sample(cells, 2)
+        path = shortest_path(grid, start, goal)
+        if len(path) < k:
+            continue
+        group = []
+        for p in [path] + detour_paths(adj, path, paths_per_pair - 1, rng, max_len):
+            idx = sorted(rng.sample(range(1, len(p) - 1), k - 2))
+            group.append(([p[0]] + [p[i] for i in idx] + [p[-1]], p))
+        groups.append(group)
+    return groups
 
 
 def tok(cell: Cell) -> int:

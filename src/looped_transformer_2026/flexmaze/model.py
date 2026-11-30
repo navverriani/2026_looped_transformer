@@ -21,6 +21,9 @@ Training with a random number of loops (``train.py``) uses ``num_backprop`` of `
 the last loops.
 
 The same class, with one pass and no looping, is the denoiser of the masked diffusion baseline (``train.py``).
+
+``generate``: looped generation with hard decisions (Albert, Slack 2026-11-22): in every step a few loops, then the
+most confident canvas positions are fixed to their predicted tokens and are input of the next steps.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ from torch import nn
 import torch.nn.functional as F
 
 from ..maze.model import Block
-from .data import NUM_CELLS, NUM_OUT, SIDE, VOCAB
+from .data import MASK, NUM_CELLS, NUM_OUT, SIDE, VOCAB
 
 
 @dataclass
@@ -161,6 +164,54 @@ class LoopedSeqModel(nn.Module):
         logits = self._decode(x, cos, sin)
         return (logits, intermediate) if return_intermediate else logits
 
+    @torch.no_grad()
+    def generate(self, tokens: torch.Tensor, *, steps: int, loops_per_step: int, warm: bool, confidence: bool = True,
+                 generator: Optional[torch.Generator] = None) -> torch.Tensor:
+        """
+        Looped generation with hard decisions: the canvas starts as MASK; every step runs ``loops_per_step`` loops
+        and reads out the canvas (coda), then fixes still masked positions to their argmax tokens (``commit_step``:
+        the most confident ones, or random ones without ``confidence``; all are fixed after the last step). The fixed
+        tokens are input of the next step (embedding and prelude again, injected in every loop).
+        Block applications: ``steps * (num_prelude + num_shared * loops_per_step + num_coda)``.
+
+        :param tokens: int64 [B, L], the canvas part is ignored
+        :param warm: one continuous loop: the state and the self-conditioning feedback go on into the next step,
+            only the injected input changes (Albert: "we keep operating on continuous vectors"); else every step is a
+            new pass from the prelude output (as a step of masked diffusion, with the looped model as denoiser)
+        :return: canvas tokens [B, canvas_len]
+        """
+        n = self.canvas_len
+        tokens = tokens.clone()
+        tokens[:, -n:] = MASK
+        cos, sin = rope_1d(tokens.shape[1], self.cfg.dim // self.cfg.num_heads, self.cfg.rope_base, tokens.device)
+        state, feedback = None, None
+        for step in range(steps):
+            x = F.embedding(tokens, self.embed_table()) if self.cfg.structured_emb else self.embed(tokens)
+            for block in self.prelude:
+                x = block(x, cos, sin)
+            prelude_out = x
+            continuing = warm and state is not None
+            if continuing:
+                x = state
+            else:
+                feedback = None
+            for i in range(loops_per_step):
+                if self.cfg.injection and (continuing or i > 0):
+                    x = x + prelude_out
+                if feedback is not None:
+                    x = torch.cat([x[:, :-n], x[:, -n:] + feedback], dim=1)
+                for block in self.shared:
+                    x = block(x, cos, sin)
+                if self.loop_norm is not None:
+                    x = self.loop_norm(x)
+                if self.cfg.self_cond and (warm or i < loops_per_step - 1):
+                    probs = self._head(self.final_norm(x[:, -n:])).softmax(-1)
+                    feedback = probs @ self.feedback_table() if self.cfg.structured_emb else self.feedback(probs)
+            state = x
+            canvas = commit_step(tokens[:, -n:], self._decode(x, cos, sin), steps - step, confidence, generator)
+            tokens = torch.cat([tokens[:, :-n], canvas], dim=1)
+        return tokens[:, -n:]
+
     def _head(self, h: torch.Tensor) -> torch.Tensor:
         if self.cfg.structured_emb:
             return h @ self.head_table().T + self.head_bias
@@ -170,3 +221,24 @@ class LoopedSeqModel(nn.Module):
         for block in self.coda:
             x = block(x, cos, sin)
         return self._head(self.final_norm(x[:, -self.canvas_len :]))
+
+
+def commit_step(canvas: torch.Tensor, logits: torch.Tensor, steps_left: int, confidence: bool,
+                generator: Optional[torch.Generator] = None) -> torch.Tensor:
+    """
+    One step of the generation with hard decisions: of the still masked positions, ceil(masked / steps_left) get
+    their argmax token (so that all are set after ``steps_left`` steps), the most confident ones (max probability),
+    or random ones without ``confidence``.
+
+    :param canvas: [B, n] canvas tokens, MASK = not set yet
+    :param logits: [B, n, NUM_OUT]
+    :return: the new canvas [B, n]
+    """
+    masked = canvas == MASK
+    num = (masked.sum(1) + steps_left - 1) // steps_left  # [B]
+    conf, pred = logits.float().softmax(-1).max(-1)
+    if not confidence:
+        conf = torch.rand(conf.shape, generator=generator).to(conf.device)
+    conf = conf.masked_fill(~masked, -1.0)  # set positions last
+    rank = conf.argsort(dim=1, descending=True).argsort(dim=1)
+    return torch.where(masked & (rank < num[:, None]), pred, canvas)

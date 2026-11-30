@@ -8,38 +8,57 @@ Separate from the first maze experiments (`taha.md`, `src/looped_transformer_202
 example is given as input and the path is a mask on the grid; here one fixed maze, not given to the model, and the
 path is a sequence.
 
-## Summary (2026-11-29)
+## Summary (2026-11-29, updated 2026-11-30)
 
 Setup as the paper as far as it is described: one 41x41 maze, K = 2 / 7 / 12 subgoals, 15k start-goal pairs per K,
-5% held out, success rate. Not described in the paper, so ours differs: the paths (we use the BFS shortest path, the
-paper adds "controlled detours"), the input encoding, the training budget. One model for all K.
+5% held out, success rate. Not described in the paper, so ours differs: the paths (BFS shortest path; the paper's
+"controlled detours" only in the detour runs, in our reconstruction), the input encoding, the training budget. One
+model for all K.
 
-Success in % on the held-out pairs (clean: no held-out pair in training), K = 2 / 7 / 12. Looped B and MDM: mean
-(min-max) over seeds 0-2 (Kaggle, 2026-11-30); A: seed 0 only (Mac):
+Success in % on the held-out pairs (clean: no held-out pair in training), K = 2 / 7 / 12, 20k training steps. Mean
+(min-max) over seeds 0-2 (Kaggle, 2026-11-30), A: seed 0 on the Mac, seeds 1-2 on Kaggle. Block applications: per
+generated path, one block = one Transformer layer on the whole sequence:
 
 | Model | Block applications | K=2 | K=7 | K=12 |
 |---|---|---|---|---|
-| Looped (1 prelude + 2 shared x 4 loops + 1 coda), A, seed 0 | 10 | 39.1 | 60.4 | 65.7 |
+| Looped (1 prelude + 2 shared x 4 loops + 1 coda), A | 10 | 46.6 (39.1-50.8) | 66.2 (60.4-73.6) | 71.5 (65.7-76.1) |
 | Looped + self-conditioning + random loops in training (B), 4 loops | 10 | 60.2 (57.9-62.1) | 76.9 (75.7-78.8) | 80.8 (78.1-83.5) |
 | MDM (10 blocks), 1 sampling step | 10 | 50.2 (49.6-50.9) | 73.2 (71.7-74.0) | 78.4 (76.5-80.0) |
 | MDM, 8 steps | 80 | 76.3 (74.8-78.4) | 90.4 (89.7-90.8) | 93.6 (93.2-94.1) |
 | MDM, 256 steps | 2560 | 86.3 (86.0-86.7) | 95.6 (94.5-96.9) | 96.9 (96.5-97.1) |
+| B trained as diffusion (D, Albert's idea), 16 loops | 34 | 65.6 (62.9-68.1) | 91.1 (90.5-92.1) | 95.2 (95.1-95.3) |
+| D, hard decisions in one loop, 8 steps (warm1-8) | 32 | 77.9 (76.8-78.7) | 92.8 (91.6-93.9) | 95.9 (94.8-96.8) |
+| D, warm1-32 | 128 | 87.5 (85.6-88.7) | 95.8 (94.8-97.1) | 97.2 (95.1-98.3) |
 | Paper: MDM / FlexMDM | | 68.4 / 92.3 | 29.3 / 90.4 | 24.2 / 90.0 |
 
-- Self-conditioning (feeding the prediction back into the loop) is the main gain: +16-21 points over A (seed 0).
-- At equal compute the looped model beats MDM, with half the parameters (4.5M vs 8.8M), but the gap shrinks with K:
-  +10.0 / +3.7 / +2.4 points (mean over seeds); per seed B wins at K=2 and K=7 in all 3 seeds, at K=12 in 2 of 3.
-  Seed 0 alone (Mac) overstated the gap (7-13 points).
-- MDM improves with more sampling steps; the looped model converges to a fixed point after 4-6 loops (stable up to
-  64 loops: 61.9 / 77.8 / 81.2, no further gain). Next idea: hard commitments in the loop (fix the most confident
-  cells, as MDM does).
-- Not comparable to the paper: our MDM is about as good as their FlexMDM, probably because our task has no detours.
-- Open: A only seed 0; 40k steps planned. Seed 0 on the Mac, seeds 0-2 on Kaggle (plain PyTorch script both); the
-  Sisyphus/RETURNN recipe (below) is tested only on tiny data.
+With detours (the paper's setting in our reconstruction, seed 0): B 0.1 / 0.4 / 1.7, MDM with 256 steps 76.8 / 38.9
+/ 32.5 (the pattern of the paper's MDM), D warm1-64 (256 blocks) 79.2 / 58.3 / 53.7. With 40k instead of 20k steps
+(seed 0, no detours): B 76.7 / 88.7 / 94.0, MDM with 1 step 71.2 / 89.9 / 93.1, with 256 steps 93.6 / 99.1 / 99.2.
+
+- Self-conditioning (feeding the prediction back into the loop) is the main gain of B over A: +14 / +11 / +9 points
+  (mean over seeds; seed 0 alone overstated it: +16-21).
+- At equal compute B beats MDM with 1 step, with half the parameters (4.5M vs 8.8M), but the gap shrinks with K:
+  +10.0 / +3.7 / +2.4 points at 20k steps, +5.5 / -1.2 / +0.9 at 40k (seed 0). MDM with 8 or more steps is clearly
+  better than B with any number of loops; B converges to a fixed point after 4-6 loops.
+- 20k steps are far from converged: 40k steps add 12-20 points to B and to MDM with 1 step (seed 0). All other
+  comparisons here are at 20k steps; D at 40k is not run yet.
+- Albert's idea (D): B trained with the masking of MDM. Its loops keep helping up to about 16, and with hard decisions
+  in one continuous loop (warm1: per step one loop, then the most confident cells are fixed) it is the best model at
+  20k steps: as good as MDM with 2.5-20x fewer block applications (warm1-32 with 128 = MDM with 256 steps = 2560),
+  about 2-16x if the output layer and the self-conditioning feedback are counted too. Without the masked training
+  the hard decisions fail (B: 0-2%).
+- With detours (several valid paths per pair) one pass fails (B, MDM with 1 step: 0-3%), and MDM shows the pattern of
+  the paper (good at K=2, bad at K=7/12); D with hard decisions is better than MDM at a tenth of the block
+  applications, but far from FlexMDM (about 90).
+- Errors (no detours, all models): almost only jumps (the path breaks somewhere), never a wall, subgoals never out of
+  order. With many MDM steps the remaining errors at K=2 are mostly paths of the wrong length.
+- Open: D at 40k steps, more seeds for 40k and the detours, warm1 with random order. The Sisyphus/RETURNN recipe
+  (below) is tested only on tiny data and has neither the detours nor D yet.
 
 Details of every run and of the problems found (e.g. the held-out overlap): the sections below.
 
-Code: `src/looped_transformer_2026/flexmaze/` (data.py, model.py, train.py), tests: `tests/test_flexmaze.py`. Run:
+Code: `src/looped_transformer_2026/flexmaze/` (data.py, model.py, train.py, analyze.py), tests:
+`tests/test_flexmaze.py`. Run:
 
 ```shell
 PYTHONPATH=src python -m looped_transformer_2026.flexmaze.train --exp flex-loop,flex-deep
@@ -153,6 +172,27 @@ accuracy with less than half the parameters at the same compute, but no gain fro
 
 No official code of the paper (searched 2026-11-28; only third-party reimplementations, e.g. xlm-core). The team's
 diffusion repo (rwth-i6/2026-diffusion-lm, MDLM/DUO for ASR) has no maze or flexible-length setup.
+
+The detours, sources (searched 2026-11-30). The authors describe them nowhere in more detail than F.2:
+
+- FlexMDM paper, v1 (2025-08-31) and v2 (2025-09-07), the only versions: one sentence ("compute the shortest path for
+  each pair via breadth-first search, and then add controlled detours to obtain up to 10 distinct valid paths per
+  pair"). The MDM template there is the same as ours: (g_1, ..., g_K) [SEP] Path, prompt not masked.
+- Official code (github.com/brianlck/FlexMDM, linked from flexmdm.github.io): text, brackets, GSM8K, code infilling;
+  no maze code in any of its 88 files or 104 commits.
+- ICLR 2026 reviews (OpenReview forum ttuNnMRI6H): the reviewers call the maze task insufficient / "somewhat
+  contrived", the authors answer it is "a conceptual testbed"; nothing on the detours.
+- Later paper of the same group (arXiv 2607.26504, Kim, Du, Kakade, Chen et al.): no maze experiment.
+- Zhang et al. 2026, "Variational Learning for Insertion-based Generation" (arXiv 2606.02133, other authors),
+  App. D.1, "follows the setting used by FlexMDM": BFS shortest path, then "up to a fixed number of alternative simple
+  paths by replacing a segment with a longer detour"; subgoals: the endpoints plus k-2 uniformly sampled interior
+  points of the path. No code, number of paths not given.
+- xlm-core (github.com/dhruvdcoder/xlm-core, `src/xlm/tasks/maze/generate.py`), a reconstruction of 2606.02133
+  ("The papers do not publish generation code, datasets, exact difficulty-tier parameters, or a precise detour
+  algorithm"): shortest path P (BFS, random neighbor order); up to 9 alternatives in at most 500 attempts: random
+  positions i < j (j >= i + 2) on P, all other cells of P blocked, D = BFS path from P_i to P_j; accepted if D is
+  longer than P_i..P_j and P_0..P_{i-1} + D + P_{j+1}.. visits no cell twice and is new. Each path is one example,
+  its subgoals sampled on that path; endpoint pairs disjoint between the splits.
 
 `flex-loop-xy-reg` (A), success in % on held-out pairs:
 
@@ -309,3 +349,168 @@ seed 2 +12.5 / +7.1 / +3.5.
   and slightly for K=7 (+4), at K=12 the difference (+2.4) is within the seed spread. MDM with 8 or more steps is
   clearly better than B with any number of loops.
 - The ranking MDM-256 > MDM-8 > B > MDM-1 holds in every seed and K, except seed 1 at K=12 (B 78.1, MDM-1 78.5).
+
+### Detours (`--exp detours`, Kaggle 2026-11-30)
+
+Goal: the task of the paper, where the input does not fix the target path (several paths per pair, of different
+lengths), the case in which the paper's MDM fails and FlexMDM does not. Procedure: xlm-core's reconstruction (see
+"The detours, sources" above), in `data.make_example_groups` / `data.detour_paths`; option
+`TrainConfig(paths_per_pair=10, max_path_len=128)`, without it the data is unchanged.
+
+- Per start-goal pair: the BFS shortest path and up to 9 detours, each path one training example with subgoals
+  sampled on it. Held out by pair (with `dedup_val`: no held-out pair in training, either direction, any K); the eval
+  uses one random path of each held-out pair (750 per K, as before). "bfs_path" in `results.json` is then the share
+  of exactly this target path.
+- Measured on our maze (1000 pairs per K): 9.8-10 paths per pair; a detour adds 12 cells on average (median 8,
+  90%: 28-30, max 134); the paths have 40 cells on average, 99.5% at most 128 (canvas 128 instead of 79, longer
+  paths dropped). About 430k training examples instead of 43k.
+- Runs: `flex-loop-xy-reg-sc-rndk-det-s0` (B) and `flex-mdm-xy-reg-det-s0`, 20k steps as before.
+- The Sisyphus/RETURNN recipe does not have the detours yet (`FlexMazeDataJob` builds the default data).
+
+Started with them (same Kaggle session): `flex-loop-xy-reg-sc-rndk-dd-40k`, `flex-mdm-xy-reg-dd-40k` (40k steps,
+does B's plateau come from too little training?) and `flex-loop-xy-reg-dd-s1`, `-s2` (A, seeds 1-2).
+
+Results (seed 0, 20k steps; B 112 min, MDM 82 min training, D 116 min in the Albert session; success in % on the
+held-out pairs, K = 2 / 7 / 12, any valid path through the subgoals counts):
+
+| Model, decoding | Block applications | K=2 | K=7 | K=12 |
+|---|---|---|---|---|
+| B, 4 / 64 loops | 10 / 130 | 0.1 / 0.1 | 0.3 / 0.4 | 0.9 / 1.7 |
+| MDM, 1 step | 10 | 2.5 | 1.3 | 0.8 |
+| MDM, 8 steps | 80 | 43.1 | 23.6 | 18.3 |
+| MDM, 32 steps | 320 | 69.6 | 38.0 | 27.5 |
+| MDM, 256 steps | 2560 | 76.8 | 38.9 | 32.5 |
+| D (Albert's idea, below), 64 loops, one pass | 130 | 4.1 | 4.3 | 6.7 |
+| D, cold4-32 / cold4r-32 | 320 | 66.5 / 66.1 | 42.0 / 41.3 | 37.2 / 35.6 |
+| D, warm1-32 | 128 | 60.4 | 45.2 | 46.3 |
+| D, warm1-64 | 256 | 79.2 | 58.3 | 53.7 |
+| Paper: MDM / FlexMDM | | 68.4 / 92.3 | 29.3 / 90.4 | 24.2 / 90.0 |
+
+- One pass fails (B, MDM with 1 step, D without hard decisions: at most 7%). When the input allows several paths, the
+  prediction at each position is a mixture of them, and its argmax is not a path. The hard decisions of the iterative
+  generation choose one path step by step.
+- MDM shows the pattern of the paper's MDM: good at K=2, bad at K=7/12 (76.8 / 38.9 / 32.5 vs 68.4 / 29.3 / 24.2). So
+  our reconstruction of the detours gives the effect that the paper reports and that FlexMDM's insertions solve.
+  Interpretation (not tested): with detours, the canvas position of a subgoal depends on the lengths of all segments
+  before it, which a fixed-length canvas has to fix in advance; more subgoals, more such choices.
+- D with hard decisions is better than MDM at all K with a tenth of the block applications (warm1-64 vs MDM with 256
+  steps: +2.4 / +19.4 / +21.2), and still improves from 32 to 64 steps. Far from FlexMDM (about 90).
+- `bfs_path` (exactly the held-out target path): MDM 256 steps 3.1 / 6.7 / 8.9, D warm1-64 4.4 / 11.7 / 18.4. The
+  models mostly find other valid paths.
+- Seed 0 only.
+
+### 40k steps and A seeds 1-2 (Kaggle 2026-11-30, the same session as the detours)
+
+Seed 0, no detours, 40k steps, otherwise as the seed runs (B 139 min, MDM 102 min training). Success in %, K = 2 / 7
+/ 12, beside seed 0 at 20k steps (Kaggle):
+
+| Model, decoding | Block applications | 40k steps | 20k steps |
+|---|---|---|---|
+| B, 4 loops | 10 | 76.7 / 88.7 / 94.0 | 57.9 / 76.3 / 80.8 |
+| B, 64 loops | 130 | 78.8 / 90.4 / 93.1 | 60.4 / 76.1 / 82.3 |
+| MDM, 1 step | 10 | 71.2 / 89.9 / 93.1 | 50.9 / 74.0 / 76.5 |
+| MDM, 8 steps | 80 | 86.7 / 96.1 / 98.1 | 74.8 / 90.7 / 93.5 |
+| MDM, 256 steps | 2560 | 93.6 / 99.1 / 99.2 | 86.1 / 96.9 / 97.1 |
+
+- 20k steps are far from converged: +12 to +20 points for B and for MDM with 1 step. The comparisons at 20k steps are
+  between undertrained models.
+- At 40k, B with 4 loops beats MDM with 1 step only at K=2 (+5.5 / -1.2 / +0.9). B still converges, after about 8
+  loops. MDM with 256 steps is above the paper's FlexMDM (on our task without detours).
+- D, the best model at 20k steps, has no 40k run yet.
+
+A (no self-conditioning, 4 loops), seeds 1-2: 50.8 / 64.7 / 72.8 and 50.0 / 73.6 / 76.1; with seed 0 (Mac, 39.1 /
+60.4 / 65.7) the mean is 46.6 / 66.2 / 71.5. The gain of B over A is +14 / +11 / +9 points; seed 0 alone overstated
+it. A degrades after 4 loops in all seeds (seeds 1-2 at 8 loops: 46.4 / 66.4 / 72.4).
+
+### Albert's idea: the looped model trained as a diffusion model (`--exp albert`, Kaggle 2026-11-30)
+
+Albert (Slack #all-looped-transformer, 2026-11-22): a looped Transformer trained with the forward process of a
+diffusion LM, but with several iterations per training step; in generation "we just loop until we finish", on
+continuous vectors, maybe with labels as input. Here (D, `flex-loopdiff-xy-reg-sc-rndk`, `mode="loopdiff"`):
+
+- Training: B (self-conditioning, random loops 2..12, gradients through the last 4), but the input canvas masked as
+  for MDM (every target token masked with probability t ~ U(0.02, 1)), cross-entropy on the masked positions.
+- Evaluation: from the empty canvas with k loops (as B), and the generation with hard decisions
+  (`model.generate`): every step some loops, then the most confident still masked positions are fixed to their
+  argmax tokens (the same number per step, all fixed after the last step) and are input of the next step (embedding,
+  prelude, injected). `warm<l>-<S>`: one continuous loop (state and feedback go on, l loops per step, 2l + 2 block
+  applications per step); `cold<l>-<S>`: every step a new pass of l loops (cold4: 10 per step, as an MDM step);
+  `r`: random positions instead of the most confident ones. MDM can now also be evaluated in confidence order
+  (`conf-<S>`, `mdm_conf_steps`), with the same schedule.
+- Runs: seeds 0-2 on the clean data (72 min training each on a T4), seed 0 with detours (in the detour section).
+
+Results (seeds 0-2, 20k steps; success in % on the held-out pairs, mean (min-max), K = 2 / 7 / 12; B and MDM: the
+seed runs above):
+
+| Model, decoding | Block applications | K=2 | K=7 | K=12 |
+|---|---|---|---|---|
+| B, 4 loops | 10 | 60.2 (57.9-62.1) | 76.9 (75.7-78.8) | 80.8 (78.1-83.5) |
+| D, 4 loops (one pass) | 10 | 55.3 (53.5-57.3) | 81.6 (81.3-81.9) | 86.0 (83.1-88.1) |
+| MDM, 1 step | 10 | 50.2 (49.6-50.9) | 73.2 (71.7-74.0) | 78.4 (76.5-80.0) |
+| D, 16 loops | 34 | 65.6 (62.9-68.1) | 91.1 (90.5-92.1) | 95.2 (95.1-95.3) |
+| D, 64 loops | 130 | 66.4 (64.0-68.9) | 91.0 (90.3-92.3) | 95.2 (94.8-95.5) |
+| B, 64 loops | 130 | 61.9 (60.4-62.7) | 77.8 (76.1-79.2) | 81.2 (78.1-83.1) |
+| D, warm1-8 | 32 | 77.9 (76.8-78.7) | 92.8 (91.6-93.9) | 95.9 (94.8-96.8) |
+| MDM, 4 steps | 40 | 69.7 (67.9-71.5) | 84.8 (82.9-86.0) | 89.6 (88.7-91.1) |
+| D, warm1-16 | 64 | 85.1 (82.5-86.5) | 94.8 (92.9-96.1) | 97.2 (95.1-98.4) |
+| D, cold4-8 (most confident positions) | 80 | 71.0 (69.9-71.9) | 86.8 (85.5-87.5) | 92.1 (89.5-94.1) |
+| D, cold4r-8 (random positions) | 80 | 77.6 (76.7-79.3) | 92.9 (92.7-93.2) | 95.2 (95.1-95.6) |
+| MDM, 8 steps (random order) | 80 | 76.3 (74.8-78.4) | 90.4 (89.7-90.8) | 93.6 (93.2-94.1) |
+| D, warm1-32 | 128 | 87.5 (85.6-88.7) | 95.8 (94.8-97.1) | 97.2 (95.1-98.3) |
+| MDM, 16 steps | 160 | 81.6 (81.1-82.5) | 92.7 (91.3-93.9) | 94.4 (93.5-95.2) |
+| D, warm1-64 | 256 | 89.0 (86.7-90.7) | 96.2 (95.9-96.5) | 97.7 (96.7-98.4) |
+| D, cold4-32 | 320 | 76.4 (73.7-80.3) | 88.6 (86.8-89.9) | 92.0 (90.0-94.9) |
+| D, cold4r-32 | 320 | 84.8 (84.1-85.7) | 96.6 (96.0-97.2) | 98.0 (97.5-98.5) |
+| MDM, 32 steps | 320 | 83.6 (82.1-84.5) | 94.1 (92.0-95.2) | 96.4 (95.7-97.2) |
+| MDM, 256 steps | 2560 | 86.3 (86.0-86.7) | 95.6 (94.5-96.9) | 96.9 (96.5-97.1) |
+
+- The masked training makes the loops useful: D improves up to about 16 loops, B stops after 4-6. With few loops D is
+  weaker than B (K=2 with 1 / 2 / 3 loops: 0.4 / 25.4 / 45.2 vs 2.4 / 37.1 / 54.3), and at K=2 also with many. At
+  K=7/12, D with 8 loops (18 block applications: 90.5 / 94.4) is as good as MDM with 8-16 steps (80-160).
+  Interpretation: in training D sees canvases with some correct cells and learns to complete a partial path; the
+  self-conditioning feedback then acts as a soft partial path from the previous loop.
+- Hard decisions in one continuous loop (warm1: the state and the feedback go on, every step one loop, then the most
+  confident cells fixed) are the best: as good as MDM with 2.5-20x fewer block applications (warm1-8 vs MDM 8 steps,
+  warm1-16 vs 32 steps, warm1-32 vs 256 steps), with half the parameters. The block applications leave out the
+  output layer (1682 classes on the canvas, 0.44 blocks) and the self-conditioning feedback (output layer and
+  feedback table, 0.89 blocks). A warm1 step needs both once: 5.3 blocks instead of 4, an MDM step 10.4 instead of
+  10. Counted so, the factor is 2-16x.
+- A new pass per step (cold4, i.e. MDM sampling with D as the denoiser, 10 blocks per step): with random positions
+  slightly better than MDM at the same number of steps (+1.2 to +2.5 points at 8 and 32 steps; but 13.1 vs 10.4
+  blocks per step with the self-conditioning). With the most confident positions it is worse than with random ones
+  (K=2: -6.6 at 8 steps, -8.4 at 32), while in the continuous loop (warm1) the confidence order works. MDM in
+  confidence order is not better than in random order either (error analysis below).
+- Without the masked training the hard decisions do not work: B with cold4/warm1 0-2% (error analysis below).
+
+Error analysis (`flexmaze/analyze.py`, no training) of the Kaggle runs of seeds 0-2 (B, MDM), in the same session:
+kinds of errors (wall, jump, wrong ends, subgoals missing or out of order), length of the predicted vs. the target
+path; also B with hard decisions (without diffusion training) and MDM in confidence order.
+
+Results (mean over seeds 0-2, % of the held-out pairs, K = 2 / 7 / 12). "jump": two consecutive cells that are not
+neighbors; "ends": does not start at g_1 or does not end at g_K. "wall" and "order" (subgoals missed or out of order)
+are at most 0.2 everywhere; "empty" is 0 except for B with hard decisions. Length: same as, shorter or longer than
+the target path:
+
+| Model, decoding | success | jump | ends | same length | shorter | longer |
+|---|---|---|---|---|---|---|
+| B, 4 loops | 60.2 / 76.9 / 80.8 | 37.2 / 21.4 / 17.1 | 2.6 / 1.7 / 2.1 | 81.6 / 89.6 / 91.0 | 8.3 / 5.3 / 4.4 | 10.1 / 5.2 / 4.6 |
+| MDM, 1 step | 50.2 / 73.2 / 78.4 | 45.9 / 21.6 / 16.0 | 4.0 / 5.2 / 5.5 | 81.5 / 88.4 / 89.7 | 9.9 / 6.7 / 6.2 | 8.6 / 5.0 / 4.1 |
+| MDM, 8 steps | 75.4 / 89.4 / 93.0 | 22.7 / 8.9 / 5.6 | 1.9 / 1.6 / 1.4 | 86.7 / 93.6 / 94.9 | 7.6 / 4.0 / 2.9 | 5.7 / 2.4 / 2.2 |
+| MDM, 64 steps | 86.2 / 94.8 / 96.7 | 12.7 / 4.2 / 2.7 | 1.1 / 1.0 / 0.6 | 87.3 / 95.0 / 96.5 | 6.7 / 3.0 / 2.0 | 6.0 / 2.0 / 1.5 |
+| MDM, 8 steps, confidence order | 73.4 / 89.9 / 92.4 | 23.7 / 8.5 / 6.1 | 2.9 / 1.6 / 1.3 | 83.6 / 93.9 / 95.8 | 14.1 / 5.4 / 3.3 | 2.3 / 0.8 / 0.9 |
+| B, cold4-8 (no masked training) | 0.1 / 0.1 / 0.0 | 78.1 / 86.4 / 86.4 | 4.5 / 1.7 / 1.0 | 4.2 / 7.0 / 10.4 | 93.2 / 90.7 / 84.9 | 2.6 / 2.3 / 4.6 |
+
+- The models know the maze and the order of the subgoals: no cell on a wall, and every contiguous path with the right
+  ends visits all subgoals in order. The errors are jumps: the path breaks somewhere.
+- Length: in one pass 82% (K=2) to 91% (K=12) of the paths have the length of the target path. B at K=2: 18% have
+  the wrong length, so at least 21% have the right length and still break. More MDM steps remove the jumps (45.9 ->
+  12.7 at K=2) but fix the length only a little (81.5 -> 87.3% right): the remaining errors are mostly the length (a
+  path shorter than the target is always wrong: 6.7% at 64 steps). This is the problem FlexMDM addresses: the length
+  is built by insertions instead of fixed by the PAD positions.
+- Confidence order makes MDM's paths more often too short (14.1 vs 7.6% at K=2, 8 steps). Probably the PAD positions
+  at the end of the canvas are the most confident, and fixing them early fixes the length too early.
+- B with hard decisions: the paths are far too short or empty (up to 21% without any cell). B never saw fixed tokens
+  in its input.
+- The analysis samples other random orders for MDM than the evaluation at the end of training (8 steps: 75.4 / 89.4 /
+  93.0 here, 76.3 / 90.4 / 93.6 there): about 1 point of sampling noise.
+- D was not analyzed yet (its runs were in the same session).

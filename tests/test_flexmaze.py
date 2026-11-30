@@ -202,3 +202,133 @@ def test_returnn_model_ema_and_lr():
     assert dynamic_learning_rate(global_train_step=10, epoch_continuous=0.4, **lr) == pytest.approx(1.0)
     assert dynamic_learning_rate(global_train_step=50, epoch_continuous=2.2, **lr) == pytest.approx(0.5)
     assert dynamic_learning_rate(global_train_step=99, epoch_continuous=4.0, **lr) == pytest.approx(0.0)
+
+
+def test_detour_paths():
+    import random
+
+    from looped_transformer_2026.flexmaze.data import adjacency, detour_paths, shortest_path
+
+    g = get_maze()
+    adj = adjacency(g)
+    rng = random.Random(0)
+    cells = valid_cells(g)
+    num_detours = 0
+    for _ in range(30):
+        path = shortest_path(g, *rng.sample(cells, 2))
+        detours = detour_paths(adj, path, 9, rng, max_len=128)
+        num_detours += len(detours)
+        assert len(detours) <= 9
+        assert len({tuple(p) for p in [path] + detours}) == len(detours) + 1  # all distinct
+        for p in detours:
+            assert (p[0], p[-1]) == (path[0], path[-1])
+            assert len(path) < len(p) <= 128
+            assert len(set(p)) == len(p)  # simple: no cell twice
+            assert is_success(g, [p[0], p[-1]], p)  # valid cells, neighbor steps
+    assert num_detours > 200  # the maze has many loops: almost always 9 detours
+
+
+@pytest.mark.parametrize("k", [2, 7, 12])
+def test_example_groups(k):
+    from looped_transformer_2026.flexmaze.data import make_example_groups, shortest_path
+
+    g = get_maze()
+    groups = make_example_groups(g, k, 30, seed=k, paths_per_pair=10, max_len=128)
+    assert len(groups) == 30
+    for group in groups:
+        assert 1 <= len(group) <= 10
+        assert len({(s[0], s[-1]) for s, _ in group}) == 1  # one start-goal pair per group
+        assert group[0][1] == shortest_path(g, group[0][0][0], group[0][0][-1])  # first: the shortest path
+        for subgoals, path in group:
+            assert len(subgoals) == k and is_success(g, subgoals, path)
+            positions = [path.index(s) for s in subgoals]
+            assert positions == sorted(positions) and len(set(positions)) == k
+
+
+def test_build_data_detours():
+    from looped_transformer_2026.flexmaze.train import TrainConfig, build_data, start_goal
+
+    plain = build_data(TrainConfig(pairs_per_k=200, dedup_val=True))
+    grid, canvas_len, (inp, tgt), val = build_data(
+        TrainConfig(pairs_per_k=200, dedup_val=True, paths_per_pair=10, max_path_len=128))
+    assert canvas_len == 128 and inp.shape[1] == MAX_SUBGOALS + 1 + 128 and tgt.shape[1] == 128
+    assert all(len(v) == 10 for v in val.values())  # one example per held-out pair
+    held_out = {start_goal(s) for v in val.values() for s, _ in v}
+    for row in inp:  # no held-out pair in training, in either direction, for any K
+        cells = [int(t) for t in row[:MAX_SUBGOALS] if t != PAD]
+        assert frozenset((divmod(cells[0], SIDE), divmod(cells[-1], SIDE))) not in held_out
+    assert len(inp) > 8 * len(plain[2][0])  # about 10 paths per training pair
+    # without detours the data is unchanged
+    assert plain[1] == 79 and plain[2][0].shape[1] == MAX_SUBGOALS + 1 + 79
+
+
+def _tiny_model(**kw):
+    cfg = SeqModelConfig(dim=32, num_heads=2, structured_emb=True, self_cond=True, **kw)
+    return LoopedSeqModel(cfg, 79).eval()
+
+
+def _all_mask_input(num=3, seed=0):
+    g = get_maze()
+    examples = make_examples(g, 7, num, seed=seed)
+    return torch.from_numpy(np.stack([encode(s, p, 79)[0] for s, p in examples]))
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_generate_one_step_is_forward(warm):
+    # one step that sets all positions = the argmax of a plain pass with the same number of loops
+    torch.manual_seed(0)
+    model = _tiny_model()
+    inp = _all_mask_input()
+    out = model.generate(inp, steps=1, loops_per_step=3, warm=warm)
+    assert torch.equal(out, model(inp, num_loops=3).argmax(-1))
+
+
+def test_generate_sets_everything_and_commit_schedule():
+    from looped_transformer_2026.flexmaze.model import commit_step
+
+    torch.manual_seed(0)
+    model = _tiny_model()
+    inp = _all_mask_input()
+    for kw in [dict(warm=True, loops_per_step=1), dict(warm=False, loops_per_step=2)]:
+        out = model.generate(inp, steps=7, **kw)
+        assert out.shape == (3, 79) and not (out == MASK).any()
+        rnd = model.generate(inp, steps=7, confidence=False, generator=torch.Generator().manual_seed(0), **kw)
+        assert not (rnd == MASK).any()
+    # commit_step: ceil(masked / steps_left) positions, the most confident ones, set ones unchanged
+    canvas = torch.tensor([[MASK, MASK, MASK, 5, MASK]])
+    logits = torch.full((1, 5, NUM_OUT), -10.0)
+    for pos, (tok, val) in enumerate([(1, 1.0), (2, 9.0), (3, 5.0), (4, 9.0), (6, 0.0)]):
+        logits[0, pos, tok] = val
+    new = commit_step(canvas, logits, steps_left=2, confidence=True)
+    assert new.tolist() == [[MASK, 2, 3, 5, MASK]]  # 4 masked, 2 steps left: the 2 most confident
+    assert commit_step(new, logits, steps_left=1, confidence=True).tolist() == [[1, 2, 3, 5, 6]]
+
+
+def test_mdm_confident_and_variants():
+    from looped_transformer_2026.flexmaze.train import TrainConfig, eval_variants, gen_variant, mdm_sample_confident
+
+    torch.manual_seed(0)
+    model = LoopedSeqModel(SeqModelConfig(dim=32, num_heads=2, num_shared=2, num_loops=1, injection=False,
+                                          state_norm=False), 79).eval()
+    inp = _all_mask_input()
+    assert torch.equal(mdm_sample_confident(model, inp, 79, 1), model(inp).argmax(-1))
+    assert not (mdm_sample_confident(model, inp, 79, 5) == MASK).any()
+    assert gen_variant("cold4r-8") == dict(warm=False, loops_per_step=4, confidence=False, steps=8)
+    assert gen_variant("warm1-16") == dict(warm=True, loops_per_step=1, confidence=True, steps=16)
+    assert eval_variants(TrainConfig(mode="mdm", mdm_eval_steps=(1, 8), mdm_conf_steps=(4,))) == [
+        "argmax-1", "argmax-8", "conf-4"]
+    assert eval_variants(TrainConfig(eval_loops=(1, 4), gen_eval=("warm1-4",))) == ["1", "4", "warm1-4"]
+
+
+def test_failure_kinds():
+    from looped_transformer_2026.flexmaze.analyze import failure_kind
+
+    g = get_maze()
+    subgoals, path = make_examples(g, 7, 1, seed=3)[0]
+    assert failure_kind(g, subgoals, path) == "success"
+    assert failure_kind(g, subgoals, []) == "empty"
+    assert failure_kind(g, subgoals, path[:3] + path[4:]) == "jump"
+    assert failure_kind(g, subgoals, path[:-1]) == "ends"
+    wall = next((r, c) for r in range(SIDE) for c in range(SIDE) if g[r, c] == 1)
+    assert failure_kind(g, subgoals, path + [wall]) == "wall"
+    assert failure_kind(g, [subgoals[0], subgoals[2], subgoals[1], subgoals[-1]], path) == "order"
