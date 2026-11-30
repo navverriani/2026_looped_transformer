@@ -58,7 +58,8 @@ With detours (the paper's setting in our reconstruction, mean over seeds 0-2): M
 - Open: more seeds at 40k; why the detours make K=7/12 hard (skipped subgoals) and what would help. The
   Sisyphus/RETURNN recipe (below) is tested only on tiny data and has neither the detours nor D yet.
 
-Details of every run and of the problems found (e.g. the held-out overlap): the sections below.
+Details of every run and of the problems found (e.g. the held-out overlap): the sections below. The same as a report
+with figures (state 2026-11-30, 10 pages): `experiment_notes/taha_flexmaze_report.pdf`.
 
 Code: `src/looped_transformer_2026/flexmaze/` (data.py, model.py, train.py, analyze.py), tests:
 `tests/test_flexmaze.py`. Run:
