@@ -80,6 +80,27 @@ enc_loop_conformer_4_8x3_4_selfcond_inj = {**enc_loop_conformer_4_8x3_4_selfcond
 enc_loop_conformer_4_8x3_4_selfcond_inj_pass = {**enc_loop_conformer_4_8x3_4_selfcond_inj, "pass_embedding": True}
 # the same 16 blocks and 32 applications, the middle as two loops of 4 blocks: 4 + 4 x 3 + 4 x 3 + 4
 enc_loop_conformer_4_4x3_4x3_4 = {**enc_loop_conformer_4_8x3_4, "groups": [(4, 1), (4, 3), (4, 3), (4, 1)]}
+# the two loops with the additions of the single loop, every loop gets its own input again
+enc_loop_conformer_4_4x3_4x3_4_selfcond = {**enc_loop_conformer_4_4x3_4x3_4, "feedback": "every_pass"}
+enc_loop_conformer_4_4x3_4x3_4_selfcond_inj = {**enc_loop_conformer_4_4x3_4x3_4_selfcond, "injection": True}
+enc_loop_conformer_4_4x3_4x3_4_selfcond_inj_pass = {
+    **enc_loop_conformer_4_4x3_4x3_4_selfcond_inj,
+    "pass_embedding": True,
+}
+# the best two loops with two passes each instead of three: 4 + 4 x 2 + 4 x 2 + 4 = 24 applications
+enc_loop_conformer_4_4x2_4x2_4_selfcond_inj_pass = {
+    **enc_loop_conformer_4_4x3_4x3_4_selfcond_inj_pass,
+    "groups": [(4, 1), (4, 2), (4, 2), (4, 1)],
+}
+# the single loop with two passes instead of three: 4 + 8 x 2 + 4 = 24 applications
+enc_loop_conformer_4_8x2_4_selfcond_inj = {
+    **enc_loop_conformer_4_8x3_4_selfcond_inj,
+    "groups": [(4, 1), (8, 2), (4, 1)],
+}
+# the baseline Conformer without a loop in 8 groups of 2 blocks: CTC after every 2 blocks, as many losses as two loops
+enc_conformer_l16_ctc2 = {**enc_loop_conformer_4_8x3_4, "groups": [(2, 1)] * 8}
+# and self-conditioned CTC after every 2 blocks, as many feedbacks as two loops
+enc_conformer_l16_ctc2_selfcond = {**enc_conformer_l16_ctc2, "feedback": "every_pass"}
 # Transformer++, 16 blocks, as in the DLM encoder and the LMs: RoPE, pre-RMSNorm, SwiGLU, no biases, no dropout
 enc_trafopp_l16 = rf.build_dict(
     FinalNormEncoder,
@@ -130,3 +151,19 @@ config_aed_packed_muon = dict_update_deep(
     },
     ["optimizer.epsilon"],
 )
+# the same on Loquacious, batching as in Robin's packed Loquacious AED: keys audio/text, no label cap, no speed pert.
+_loquacious_packed = {"audio": 16_640 * 6 * _batch_size_factor, "text": 3_946}
+config_aed_packed_muon_loquacious = {
+    **dict_update_deep(config_aed_packed_muon, None, ["__train_audio_preprocess", "speed_pert_discrete_values"]),
+    "max_seq_length_default_target": None,
+    "packed_batch_size": _loquacious_packed,
+    # text budget and seq bound scale with the audio budget, from his 4000 and 200 at 16.19M samples
+    "max_seqs": 197,
+    "torch_cuda_graph": {
+        "batch_size_bound": 197,
+        "dim_capacity": {"audio": 312_960, "text": 384},
+        "packed_total_bound": _loquacious_packed,
+        "warmup_steps": 0,
+        "compile": True,
+    },
+}
