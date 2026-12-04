@@ -19,7 +19,7 @@ from returnn.frontend.encoder.conformer import (
 )
 from returnn.frontend.encoder.transformer import TransformerEncoderLayer
 
-from looped_transformer_2026.encoder import FinalNormEncoder
+from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder
 from looped_transformer_2026.rope_attention import PartialRotaryPosSelfAttention
 
 # the AED model without the encoder: Transformer++ decoder with 6 layers, no dropout
@@ -66,6 +66,41 @@ enc_conformer_l16 = rf.build_dict(
 enc_conformer_relpos_l16 = dict_update_deep(enc_conformer_l16, None, ["encoder_layer.self_att"])
 # the same Conformer with RoPE on the full head
 enc_conformer_ropefull_l16 = dict_update_deep(enc_conformer_l16, {"encoder_layer.self_att.rope_fraction": 1.0})
+# the baseline Conformer's 16 blocks, the middle 8 looped 3 times: 4 + 8 x 3 + 4 = 32 applications, twice the compute
+enc_loop_conformer_4_8x3_4 = {
+    **{k: v for k, v in enc_conformer_l16.items() if k != "num_layers"},
+    "class": rf.build_dict(LoopEncoder)["class"],
+    "groups": [(4, 1), (8, 3), (4, 1)],
+}
+# the loop with self-conditioned CTC (Nozaki & Komatsu 2021): the prediction fed back after the prelude and each pass
+enc_loop_conformer_4_8x3_4_selfcond = {**enc_loop_conformer_4_8x3_4, "feedback": "every_pass"}
+# and the prelude output added before passes 2 and 3 (learned scale, 0.5 at the start)
+enc_loop_conformer_4_8x3_4_selfcond_inj = {**enc_loop_conformer_4_8x3_4_selfcond, "injection": True}
+# and a learned vector per pass, zero at the start
+enc_loop_conformer_4_8x3_4_selfcond_inj_pass = {**enc_loop_conformer_4_8x3_4_selfcond_inj, "pass_embedding": True}
+# the same 16 blocks and 32 applications, the middle as two loops of 4 blocks: 4 + 4 x 3 + 4 x 3 + 4
+enc_loop_conformer_4_4x3_4x3_4 = {**enc_loop_conformer_4_8x3_4, "groups": [(4, 1), (4, 3), (4, 3), (4, 1)]}
+# the two loops with the additions of the single loop, every loop gets its own input again
+enc_loop_conformer_4_4x3_4x3_4_selfcond = {**enc_loop_conformer_4_4x3_4x3_4, "feedback": "every_pass"}
+enc_loop_conformer_4_4x3_4x3_4_selfcond_inj = {**enc_loop_conformer_4_4x3_4x3_4_selfcond, "injection": True}
+enc_loop_conformer_4_4x3_4x3_4_selfcond_inj_pass = {
+    **enc_loop_conformer_4_4x3_4x3_4_selfcond_inj,
+    "pass_embedding": True,
+}
+# the best two loops with two passes each instead of three: 4 + 4 x 2 + 4 x 2 + 4 = 24 applications
+enc_loop_conformer_4_4x2_4x2_4_selfcond_inj_pass = {
+    **enc_loop_conformer_4_4x3_4x3_4_selfcond_inj_pass,
+    "groups": [(4, 1), (4, 2), (4, 2), (4, 1)],
+}
+# the single loop with two passes instead of three: 4 + 8 x 2 + 4 = 24 applications
+enc_loop_conformer_4_8x2_4_selfcond_inj = {
+    **enc_loop_conformer_4_8x3_4_selfcond_inj,
+    "groups": [(4, 1), (8, 2), (4, 1)],
+}
+# the baseline Conformer without a loop in 8 groups of 2 blocks: CTC after every 2 blocks, as many losses as two loops
+enc_conformer_l16_ctc2 = {**enc_loop_conformer_4_8x3_4, "groups": [(2, 1)] * 8}
+# and self-conditioned CTC after every 2 blocks, as many feedbacks as two loops
+enc_conformer_l16_ctc2_selfcond = {**enc_conformer_l16_ctc2, "feedback": "every_pass"}
 # Transformer++, 16 blocks, as in the DLM encoder and the LMs: RoPE, pre-RMSNorm, SwiGLU, no biases, no dropout
 enc_trafopp_l16 = rf.build_dict(
     FinalNormEncoder,
@@ -116,3 +151,19 @@ config_aed_packed_muon = dict_update_deep(
     },
     ["optimizer.epsilon"],
 )
+# the same on Loquacious, batching as in Robin's packed Loquacious AED: keys audio/text, no label cap, no speed pert.
+_loquacious_packed = {"audio": 16_640 * 6 * _batch_size_factor, "text": 3_946}
+config_aed_packed_muon_loquacious = {
+    **dict_update_deep(config_aed_packed_muon, None, ["__train_audio_preprocess", "speed_pert_discrete_values"]),
+    "max_seq_length_default_target": None,
+    "packed_batch_size": _loquacious_packed,
+    # text budget and seq bound scale with the audio budget, from his 4000 and 200 at 16.19M samples
+    "max_seqs": 197,
+    "torch_cuda_graph": {
+        "batch_size_bound": 197,
+        "dim_capacity": {"audio": 312_960, "text": 384},
+        "packed_total_bound": _loquacious_packed,
+        "warmup_steps": 0,
+        "compile": True,
+    },
+}

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from i6_core.returnn.training import ReturnnTrainingJob, PtCheckpoint
 
+from looped_transformer_2026.jobs.epoch_time import one_thread
+
 
 class TrainBudgetJob(ReturnnTrainingJob):
     # RETURNN training with as many epochs as fit into the hours, from the measured minutes of one epoch
@@ -36,6 +38,7 @@ class TrainBudgetJob(ReturnnTrainingJob):
         super().create_files()
 
     def run(self):
+        one_thread(self)
         super().run()
         n_ep = self.n_ep()
         self._relink(f"{self.out_model_dir.get_path()}/epoch.{n_ep:03d}.pt", self.out_checkpoint.path.get_path())

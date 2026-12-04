@@ -9,10 +9,11 @@ from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.aed import a
 from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.configs import post_config
 from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.recog_ext.aed_ctc import (
     aed_ctc_timesync_recog_recomb_auto_scale,
+    model_recog_ctc_greedy,
 )
 from i6_experiments.users.zeyer.datasets.utils.multi_proc import multi_proc_dataset_opts, multi_proc_eval_datasets_opts
 from i6_experiments.users.zeyer.model_interfaces import ModelDefWithCfg, ModelWithCheckpoint, backend_post_config_opts
-from i6_experiments.users.zeyer.recog import SharedPostConfig
+from i6_experiments.users.zeyer.recog import SharedPostConfig, recog_model
 from i6_experiments.users.zeyer.returnn.global_startup_callback import maybe_add_global_startup_callback_to_post_config
 from i6_experiments.users.zeyer.serialization_v2 import ReturnnConfigWithNewSerialization
 from i6_experiments.users.zeyer.train_v4 import _returnn_get_model, _returnn_train_step, _train_hours
@@ -66,18 +67,23 @@ def returnn_config(task, model_def, train_def, config):
     need = ["max_seq_length_default_input", "max_seq_length_default_target", "__cpu_rqmt", "__mem_rqmt", "__gpu_mem"]
     assert not [k for k in need if k not in config], f"config needs {[k for k in need if k not in config]}"
     config = config.copy()
+    # __post_config in the config: extra post_config entries (not hashed), e.g. the file cache on JUPITER
+    extra_post = config.pop("__post_config", {})
     data = copy.copy(task.train_dataset)
     if "__train_audio_preprocess" in config:
         data.train_audio_preprocess = config.pop("__train_audio_preprocess")
     config.pop("__num_epochs", None)
     # cpu and mem are per process, as in ReturnnTrainingJob
     n = config.pop("__num_processes", None) or 1
-    rqmt = {"gpu": n, "cpu": n * config.pop("__cpu_rqmt"), "mem": n * config.pop("__mem_rqmt"), "time": 80}
+    cpu = config.pop("__cpu_rqmt")
+    rqmt = {"gpu": n, "cpu": n * cpu, "mem": n * config.pop("__mem_rqmt"), "time": 80}
     rqmt["gpu_mem"] = config.pop("__gpu_mem")
     # as in train_v4: MultiProcDataset around the data, except for the dataset types which load in parallel themselves
     train, dev = data.get_train_dataset(), data.get_eval_datasets()
     if train["class"] not in {"LmDataset", "DistributeFilesDataset", "MultiProcDataset", "HuggingFaceDataset"}:
-        train, dev = multi_proc_dataset_opts(train), multi_proc_eval_datasets_opts(dev)
+        # data workers from the CPUs of one process (2 left for training and loader), so the data never limits the GPU
+        opts = dict(num_workers=min(12, cpu - 2), buffer_size=20)
+        train, dev = multi_proc_dataset_opts(train, **opts), multi_proc_eval_datasets_opts(dev, **opts)
     base = dict(
         backend=model_def.backend,
         behavior_version=model_def.behavior_version,
@@ -92,10 +98,12 @@ def returnn_config(task, model_def, train_def, config):
         train_step=functools.partial(_returnn_train_step, train_def=train_def),
     )
     config = dict_update_deep(dict_update_deep(base, config), model_def.config)
-    config["max_seq_length"] = {
+    limits = {
         data.get_default_target(): config.pop("max_seq_length_default_target"),
         data.get_default_input(): config.pop("max_seq_length_default_input"),
     }
+    # None: no limit on that stream
+    config["max_seq_length"] = {k: v for k, v in limits.items() if v is not None}
     post = dict(
         log_batch_size=True,
         cleanup_old_models=True,
@@ -104,18 +112,26 @@ def returnn_config(task, model_def, train_def, config):
         use_train_proc_manager=True,
         stop_for_resubmission_when_low_time_left=True,
     )
-    post = dict_update_deep(post, {**post_config, "log_grad_norm": True})
+    # only the last 3 checkpoints stay, instead of the last 5 plus the 4 best per score of the shared post_config
+    cleanup = {"keep": [], "keep_best_n": 0, "keep_last_n": 3}
+    post = dict_update_deep(post, {**post_config, "log_grad_norm": True, "cleanup_old_models": cleanup, **extra_post})
     post.update({k: v for k, v in SharedPostConfig.items() if k not in config and k not in post})
+    # a key the experiment sets in its config (e.g. torch_dataloader_opts) wins over the base post_config
+    post = {k: v for k, v in post.items() if k not in config}
     res = ReturnnConfigWithNewSerialization(config, post_config=post)
     maybe_add_global_startup_callback_to_post_config(res.config, res.post_config)
     return res, rqmt
 
 
-def recog(name, model, *, task, ctc_layer=None, prefix):
-    # joint AED+CTC recognition, with the CTC head of the last encoder layer unless ctc_layer is given
+def recog(name, model, *, task, ctc_layer=None, extra_config=None, prefix):
+    # greedy CTC and joint AED+CTC recognition, with the CTC head of the last encoder layer unless ctc_layer is given
+    ctc_layer = ctc_layer or model.definition.config["enc_build_dict"]["num_layers"]
+    greedy = recog_model(task, model, model_recog_ctc_greedy, config={"aux_loss_layers": [ctc_layer]})
+    tk.register_output(f"{prefix}{name}/ctc-greedy-res.txt", greedy.output)
     return aed_ctc_timesync_recog_recomb_auto_scale(
         prefix=f"{prefix}{name}/aed+ctc",
         task=task,
         aed_ctc_model=model,
-        aux_ctc_layer=ctc_layer or model.definition.config["enc_build_dict"]["num_layers"],
+        aux_ctc_layer=ctc_layer,
+        **({"extra_config": extra_config} if extra_config else {}),
     )
