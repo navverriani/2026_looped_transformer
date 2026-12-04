@@ -6,7 +6,7 @@ Baselines: Albert's LibriSpeech CTC+AED setup (EncL16-DecL6-D1024-spm10k), singl
 """
 
 from __future__ import annotations
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence, Union
 
 from i6_experiments.users.zeyer.datasets.librispeech import get_librispeech_task_raw_v2
 from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines import configs
@@ -21,7 +21,10 @@ from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.recog_ext.ae
 )
 from i6_experiments.users.zeyer.experiments.exp2026_05_28_tts_encoder import train_ls_base
 from i6_experiments.users.zeyer.model_interfaces import ModelDef
-from i6_experiments.users.zeyer.model_interfaces.model_with_checkpoints import ModelWithCheckpoints
+from i6_experiments.users.zeyer.model_interfaces.model_with_checkpoints import (
+    ModelWithCheckpoint,
+    ModelWithCheckpoints,
+)
 from i6_experiments.users.zeyer.recog import recog_model
 from i6_experiments.users.zeyer.speed_pert.librosa_config import speed_pert_librosa_config
 from i6_experiments.users.zeyer.utils.sis_setup import get_setup_prefix_for_module
@@ -185,28 +188,30 @@ def train_aed(
 
 
 def ctc_recog(
-    exp: ModelWithCheckpoints,
+    exp: Union[ModelWithCheckpoints, ModelWithCheckpoint],
     *,
     name: str,
     ctc_layer: int = 16,
     recog_name: str = "ctc",
     config: Optional[Dict[str, Any]] = None,
+    task=None,
     prefix: str,
 ):
     """
     Recog with only the CTC output of the encoder (the baseline CTC recog), on the last epoch.
     This is the main measure in this project.
 
-    :param exp:
+    :param exp: training (then its last epoch is used), or one model
     :param name:
     :param ctc_layer: encoder layer whose CTC output is used
     :param recog_name:
     :param config: further config for the recog
+    :param task: default is LibriSpeech with spm10k
     :param prefix:
     """
     res = recog_model(
-        get_librispeech_task_raw_v2(vocab="spm10k"),
-        exp.get_last_fixed_epoch(),
+        task or get_librispeech_task_raw_v2(vocab="spm10k"),
+        exp.get_last_fixed_epoch() if isinstance(exp, ModelWithCheckpoints) else exp,
         ctc_model_recog,
         config={"aux_loss_layers": [ctc_layer], **(config or {})},
         name=f"{prefix}/aed/{name}/{recog_name}",
