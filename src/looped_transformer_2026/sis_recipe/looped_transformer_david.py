@@ -18,23 +18,8 @@ from looped_transformer_2026.configs import (
     config_aed_packed_muon_loquacious,
     model_aed_dec6,
     enc_conformer_l16,
-    enc_conformer_relpos_l16,
-    enc_conformer_ropefull_l16,
-    enc_conformer_l16_ctc2,
-    enc_conformer_l16_ctc2_selfcond,
     enc_trafopp_l16,
-    enc_trafopp_l30,
-    enc_trafopp_l16_d1408,
-    enc_loop_conformer_4_8x3_4,
-    enc_loop_conformer_4_8x3_4_selfcond,
-    enc_loop_conformer_4_8x3_4_selfcond_inj,
-    enc_loop_conformer_4_8x3_4_selfcond_inj_pass,
-    enc_loop_conformer_4_4x3_4x3_4,
-    enc_loop_conformer_4_4x3_4x3_4_selfcond,
-    enc_loop_conformer_4_4x3_4x3_4_selfcond_inj,
-    enc_loop_conformer_4_4x3_4x3_4_selfcond_inj_pass,
-    enc_loop_conformer_4_8x2_4_selfcond_inj,
-    enc_loop_conformer_4_4x2_4x2_4_selfcond_inj_pass,
+    enc_loop_conformer,
 )
 from looped_transformer_2026.encoder import loop_ctc_layers
 from looped_transformer_2026.loop_aed_model import loop_aed_model_def
@@ -43,145 +28,149 @@ from looped_transformer_2026.train import train, recog
 
 def py():
     prefix = get_setup_prefix_for_module(__name__)
-    # random order instead of laplace (the dataset sets seq_ordering itself, the config batching cannot)
-    task = get_librispeech_task_raw_v2(
+    # Albert's piecewise-linear LR schedule with his Muon peak, the training job calls it with its epochs
+    lr = functools.partial(_get_cfg_lrlin_oclr_by_bs_nep_v4, peak_lr=5e-3)
+    # RZ: one H100 per training, Albert's 25 h plan; losses to Weights & Biases offline, uploaded from the login node
+    hours = 25
+    wandb = {"mode": "offline", "dir": os.getcwd()}
+    # LibriSpeech 960 h, random order instead of laplace (the dataset sets seq_ordering, the config batching cannot)
+    librispeech = get_librispeech_task_raw_v2(
         vocab="spm10k",
         train_vocab_opts={"other_opts": {"class": "SamplingBytePairEncoding", "breadth_prob": 0.01}},
         train_epoch_split=1,
         train_epoch_wise_filter=None,
         extra_args={"seq_ordering": "random"},
     )
-    # Albert's piecewise-linear LR schedule with his Muon peak, the training job calls it with its epochs
-    lr = functools.partial(_get_cfg_lrlin_oclr_by_bs_nep_v4, peak_lr=5e-3)
-    # RZ: one H100 per training, Albert's 25 h plan; losses to Weights & Biases offline, uploaded from the login node
-    config = {**config_aed_packed_muon, "__wandb": {"project": "looped-transformer", "mode": "offline", "dir": os.getcwd()}}
-    experiments(task, config, lr, prefix)
+    # Loquacious large (25000 h) as Albert: 1000 h sub-epochs, 12 data workers, no label sampling, no speed perturbation
+    loquacious = get_loquacious_task_raw_v2(vocab="spm10k", train_seq_ordering="random", multi_proc=12)
+
+    ls_config = {**config_aed_packed_muon, "__wandb": {**wandb, "project": "looped-transformer"}}
+    loq_config = {**config_aed_packed_muon_loquacious, "__wandb": {**wandb, "project": "looped-transformer-loquacious"}}
+
+    for task, config, aed in [
+        (librispeech, ls_config, f"{prefix}/aed/"),
+        (loquacious, loq_config, f"{prefix}/loquacious/aed/"),
+    ]:
+        # baseline: Conformer, 16 blocks, RoPE on half of each head, CTC after 4, 10, 16 with their own heads
+        # LibriSpeech 82 epochs: {"dev-clean": 1.87, "dev-other": 4.09, "test-clean": 2.04, "test-other": 4.42}
+        name = f"conformer-L16-D1024-spm10k-aedctc-{hours}h"
+        model_config = {**model_aed_dec6, "enc_build_dict": enc_conformer_l16}
+        model = train(name, model_config, config, lr=lr, task=task, hours=hours, prefix=aed)
+        recog(name, model, task=task, prefix=aed)
+
+        # positional encoding: Albert's relative one (the default of the block), or RoPE on the full head
+        for pos, enc in [
+            # LibriSpeech 69 epochs: {"dev-clean": 1.94, "dev-other": 4.15, "test-clean": 2.04, "test-other": 4.30}
+            ("relpos", dict_update_deep(enc_conformer_l16, None, ["encoder_layer.self_att"])),
+            # LibriSpeech 89 epochs: {"dev-clean": 1.87, "dev-other": 4.11, "test-clean": 2.04, "test-other": 4.40}
+            ("ropefull", dict_update_deep(enc_conformer_l16, {"encoder_layer.self_att.rope_fraction": 1.0})),
+        ]:
+            name = f"conformer-{pos}-L16-D1024-spm10k-aedctc-{hours}h"
+            model_config = {**model_aed_dec6, "enc_build_dict": enc}
+            model = train(name, model_config, config, lr=lr, task=task, hours=hours, prefix=aed)
+            recog(name, model, task=task, prefix=aed)
+
+        # Transformer++ instead of Conformer: 16 blocks, the Conformer's size by depth and width, batches pinned
+        pinned = {"torch_dataloader_opts": {"num_workers": 1, "pin_memory": True, "prefetch_factor": 4}}
+        # by width: 16 blocks of size 1408, 11 heads to keep the head size 128
+        wide = dict_update_deep(enc_trafopp_l16, {"out_dim": 1408, "encoder_layer.num_heads": 11})
+        for size, enc, updates, ctc_layer in [
+            # LibriSpeech 134 epochs: {"dev-clean": 2.11, "dev-other": 5.05, "test-clean": 2.26, "test-other": 5.35}
+            ("L16-D1024", enc_trafopp_l16, pinned, None),
+            # by depth, 30 blocks, with a CTC loss on its last block as well
+            # LibriSpeech 95 epochs: {"dev-clean": 2.06, "dev-other": 4.77, "test-clean": 2.22, "test-other": 5.24}
+            ("L30-D1024", {**enc_trafopp_l16, "num_layers": 30}, {"aux_loss_layers": [4, 10, 16, 30]}, 30),
+            ("L16-D1408", wide, pinned, None),
+        ]:
+            name = f"trafopp-{size}-spm10k-aedctc-{hours}h"
+            model_config = {**model_aed_dec6, "enc_build_dict": enc}
+            model = train(name, model_config, config, lr=lr, config_updates=updates, task=task, hours=hours, prefix=aed)
+            recog(name, model, task=task, ctc_layer=ctc_layer, prefix=aed)
+
+        opts = dict(task=task, config=config, lr=lr, hours=hours, prefix=aed, budget=f"{hours}h")
+
+        # single loop: the middle 8 blocks 3 times, 4 + 8 x 3 + 4 = 32 applications
+        groups = [(4, 1), (8, 3), (4, 1)]
+        # LibriSpeech dev/test-other: 4.61/4.88, ctcpass 4.43/4.66, selfcond 4.25/4.53, inj 4.12/4.46, pass 4.22/4.46
+        loop_ablation("4-8x3-4", groups, **opts)
+        # two passes instead of three, with self-conditioned CTC and injection: 4 + 8 x 2 + 4 = 24 applications
+        # LibriSpeech 66 epochs: {"dev-clean": 1.98, "dev-other": 4.20, "test-clean": 2.05, "test-other": 4.49}
+        enc = {**enc_loop_conformer, "groups": [(4, 1), (8, 2), (4, 1)], "feedback": "every_pass", "injection": True}
+        train_loop("loopconformer-4-8x2-4-selfcond-inj", enc, loop_ctc_layers(enc["groups"]), **opts)
+
+        # two loops: the middle as two loops of 4 blocks, 4 + 4 x 3 + 4 x 3 + 4 = 32 applications
+        groups = [(4, 1), (4, 3), (4, 3), (4, 1)]
+        # LibriSpeech dev/test-other: 4.47/4.74, ctcpass 4.13/4.57, selfcond 4.16/4.56, inj ---, pass 4.16/4.28
+        loop_ablation("4-4x3-4x3-4", groups, **opts)
+
+    # on LibriSpeech only, their Loquacious runs are on JUPITER (looped_transformer_david_fzj.py)
+    opts = dict(task=librispeech, config=ls_config, lr=lr, hours=hours, prefix=f"{prefix}/aed/", budget=f"{hours}h")
+    # two loops with two passes each instead of three, with all additions: 4 + 4 x 2 + 4 x 2 + 4 = 24 applications
+    enc = {**enc_loop_conformer, "groups": [(4, 1), (4, 2), (4, 2), (4, 1)], "feedback": "every_pass"}
+    enc = {**enc, "injection": True, "pass_embedding": True}
+    train_loop("loopconformer-4-4x2-4x2-4-selfcond-inj-pass", enc, loop_ctc_layers(enc["groups"]), **opts)
+    # controls without a loop: the Conformer in 8 groups of 2 blocks, a CTC loss after each like the two loops
+    enc = {**enc_loop_conformer, "groups": [(2, 1)] * 8}
+    train_loop("conformer-L16-ctc2", enc, loop_ctc_layers(enc["groups"]), **opts)
+    # + self-conditioned CTC, as many feedbacks as the two loops
+    enc = {**enc, "feedback": "every_pass"}
+    train_loop("conformer-L16-ctc2-selfcond", enc, loop_ctc_layers(enc["groups"]), **opts)
+
+    # variants of the best loop: two loops, self-conditioned CTC, injection, pass embedding
+    best = {**enc_loop_conformer, "groups": [(4, 1), (4, 3), (4, 3), (4, 1)], "feedback": "every_pass"}
+    best = {**best, "injection": True, "pass_embedding": True}
+    ctc = loop_ctc_layers(best["groups"])
+    # the pass in every looped block instead of the pass embedding: a scale and shift per pass in its norms (adaLN)
+    enc = {k: v for k, v in best.items() if k != "pass_embedding"}
+    train_loop("loopconformer-4-4x3-4x3-4-selfcond-inj-passnorm", {**enc, "pass_norm": True}, ctc, **opts)
+    # Albert: every loop starts from a zero state, its input is injected before every pass, the first as well
+    train_loop("loopconformer-4-4x3-4x3-4-selfcond-inj-pass-h0zero", {**best, "init": "zero"}, ctc, **opts)
+    # Albert: no coda, its 4 blocks are in the prelude: 8 + 4 x 3 + 4 x 3 = 32 applications
+    enc = {**best, "groups": [(8, 1), (4, 3), (4, 3)]}
+    train_loop("loopconformer-8-4x3-4x3-selfcond-inj-pass", enc, loop_ctc_layers(enc["groups"]), **opts)
+    # truncated backprop (Geiping et al. 2025): only the last pass of each loop gets gradients
+    train_loop("loopconformer-4-4x3-4x3-4-selfcond-inj-pass-bp1", {**best, "backprop_passes": 1}, ctc, **opts)
+    enc = {**best, "init": "zero", "backprop_passes": 1}
+    train_loop("loopconformer-4-4x3-4x3-4-selfcond-inj-pass-h0zero-bp1", enc, ctc, **opts)
+
     tables(prefix)
 
-    # the same trainings on Loquacious large (25000 h) as Albert sets it up: sub-epochs of about 1000 h, 12 data workers
-    task = get_loquacious_task_raw_v2(vocab="spm10k", train_seq_ordering="random", multi_proc=12)
-    # as in Albert's Loquacious configs: no label sampling (his cached task takes no dict) and no speed perturbation
-    wandb = {"project": "looped-transformer-loquacious", "mode": "offline", "dir": os.getcwd()}
-    experiments(task, {**config_aed_packed_muon_loquacious, "__wandb": wandb}, lr, f"{prefix}/loquacious")
+
+def loop_ablation(loop, groups, **opts):
+    # the loop, then each step adds one change to the step before
+    enc = {**enc_loop_conformer, "groups": groups}
+    every = loop_ctc_layers(groups)
+    # CTC after the prelude, each loop and the coda
+    train_loop(f"loopconformer-{loop}", enc, loop_ctc_layers(groups, every_pass=False), **opts)
+    # + CTC after every pass
+    train_loop(f"loopconformer-{loop}-ctcpass", enc, every, **opts)
+    # + self-conditioned CTC (Nozaki & Komatsu 2021): the prediction fed back after the prelude and each pass
+    enc = {**enc, "feedback": "every_pass"}
+    train_loop(f"loopconformer-{loop}-selfcond", enc, every, **opts)
+    # + each loop's input added before its passes 2 and 3 (learned scale, 0.5 at the start)
+    enc = {**enc, "injection": True}
+    train_loop(f"loopconformer-{loop}-selfcond-inj", enc, every, **opts)
+    # + a learned vector per pass, zero at the start
+    enc = {**enc, "pass_embedding": True}
+    train_loop(f"loopconformer-{loop}-selfcond-inj-pass", enc, every, **opts)
 
 
-def experiments(task, config, lr, prefix, *, hours=25, budget="25h", recog=recog, variants=True):
-    # all trainings on one task; budget names the regime, recog the recognition; results: LibriSpeech, joint AED+CTC
-    name = f"conformer-L16-D1024-spm10k-aedctc-{budget}"
-    model_config = {**model_aed_dec6, "enc_build_dict": enc_conformer_l16}
-    model = train(name, model_config, config, lr=lr, task=task, hours=hours, prefix=f"{prefix}/aed/")
-    recog(name, model, task=task, prefix=f"{prefix}/aed/")
-    # variants: the other positional encodings and the Transformer++ encoders
-    if variants:
-        baseline_variants(task, config, lr, prefix, hours=hours, budget=budget, recog=recog)
-    loops(task, config, lr, prefix, hours=hours, budget=budget, recog=recog)
+# new jobs for these: the first job stuck in SLURM on a broken node (6128156), "restart" is not used by RETURNN
+_restart = ["looped-transformer/aed/loopconformer-4-4x3-4x3-4-selfcond-inj-D1024-spm10k-aedctc-25h"]
 
 
-def baseline_variants(task, config, lr, prefix, *, hours, budget, recog):
-    # 69 epochs: {"dev-clean": 1.94, "dev-other": 4.15, "test-clean": 2.04, "test-other": 4.30}
-    name = f"conformer-relpos-L16-D1024-spm10k-aedctc-{budget}"
-    model_config = {**model_aed_dec6, "enc_build_dict": enc_conformer_relpos_l16}
-    model = train(name, model_config, config, lr=lr, task=task, hours=hours, prefix=f"{prefix}/aed/")
-    recog(name, model, task=task, prefix=f"{prefix}/aed/")
-
-    name = f"conformer-ropefull-L16-D1024-spm10k-aedctc-{budget}"
-    model_config = {**model_aed_dec6, "enc_build_dict": enc_conformer_ropefull_l16}
-    model = train(name, model_config, config, lr=lr, task=task, hours=hours, prefix=f"{prefix}/aed/")
-    recog(name, model, task=task, prefix=f"{prefix}/aed/")
-
-    # fast Transformer++: the synchronous batch copy-in (~30 ms/step) cost them 95 % computing, pinned in a thread
-    pinned = {"torch_dataloader_opts": {"num_workers": 1, "pin_memory": True, "prefetch_factor": 4}}
-    fast = dict(config_updates=pinned, task=task, hours=hours, prefix=f"{prefix}/aed/")
-
-    # 134 epochs: {"dev-clean": 2.11, "dev-other": 5.05, "test-clean": 2.26, "test-other": 5.35}
-    name = f"trafopp-L16-D1024-spm10k-aedctc-{budget}"
-    model_config = {**model_aed_dec6, "enc_build_dict": enc_trafopp_l16}
-    model = train(name, model_config, config, lr=lr, **fast)
-    recog(name, model, task=task, prefix=f"{prefix}/aed/")
-
-    # the two Transformer++ of the Conformer's size, the deep one with a CTC loss on its last block as well
-    # 95 epochs: {"dev-clean": 2.06, "dev-other": 4.77, "test-clean": 2.22, "test-other": 5.24}
-    name = f"trafopp-L30-D1024-spm10k-aedctc-{budget}"
-    model_config = {**model_aed_dec6, "enc_build_dict": enc_trafopp_l30}
-    deep = dict_update_deep(config, {"aux_loss_layers": [4, 10, 16, 30]})
-    model = train(name, model_config, deep, lr=lr, task=task, hours=hours, prefix=f"{prefix}/aed/")
-    recog(name, model, task=task, ctc_layer=30, prefix=f"{prefix}/aed/")
-
-    name = f"trafopp-L16-D1408-spm10k-aedctc-{budget}"
-    model_config = {**model_aed_dec6, "enc_build_dict": enc_trafopp_l16_d1408}
-    model = train(name, model_config, config, lr=lr, **fast)
-    recog(name, model, task=task, prefix=f"{prefix}/aed/")
-
-
-def loops(task, config, lr, prefix, *, hours, budget, recog):
-    # the Conformer's 16 blocks looped, one CTC head for all losses, after every pass or only after every group
-    for name, enc, every_pass, model_def in [
-        # the Conformer without a loop with the CTC losses of the two loops, one shared head: after every 2 blocks
-        ("conformer-L16-ctc2", enc_conformer_l16_ctc2, True, None),
-        # and these predictions fed back, as in the loops
-        ("conformer-L16-ctc2-selfcond", enc_conformer_l16_ctc2_selfcond, True, loop_aed_model_def),
-        # the loop, 32 applications, CTC after 4, 28, 32
-        # 61 epochs: {"dev-clean": 1.93, "dev-other": 4.61, "test-clean": 2.15, "test-other": 4.88}
-        ("loopconformer-4-8x3-4", enc_loop_conformer_4_8x3_4, False, None),
-        # CTC after every pass as well: 4, 12, 20, 28, 32
-        # 59 epochs: {"dev-clean": 1.89, "dev-other": 4.43, "test-clean": 2.12, "test-other": 4.66}
-        ("loopconformer-4-8x3-4-ctcpass", enc_loop_conformer_4_8x3_4, True, None),
-        # these predictions fed back (self-conditioned CTC)
-        # 59 epochs: {"dev-clean": 1.93, "dev-other": 4.25, "test-clean": 2.09, "test-other": 4.53}
-        ("loopconformer-4-8x3-4-selfcond", enc_loop_conformer_4_8x3_4_selfcond, True, loop_aed_model_def),
-        # and the prelude output before passes 2 and 3
-        # 58 epochs: {"dev-clean": 1.92, "dev-other": 4.12, "test-clean": 2.08, "test-other": 4.46}
-        ("loopconformer-4-8x3-4-selfcond-inj", enc_loop_conformer_4_8x3_4_selfcond_inj, True, loop_aed_model_def),
-        # and a learned vector per pass
-        # 57 epochs: {"dev-clean": 1.91, "dev-other": 4.22, "test-clean": 2.17, "test-other": 4.46}
-        (
-            "loopconformer-4-8x3-4-selfcond-inj-pass",
-            enc_loop_conformer_4_8x3_4_selfcond_inj_pass,
-            True,
-            loop_aed_model_def,
-        ),
-        # the middle as two loops of 4 blocks, CTC after 4, 16, 28, 32
-        # 59 epochs: {"dev-clean": 1.90, "dev-other": 4.47, "test-clean": 2.09, "test-other": 4.74}
-        ("loopconformer-4-4x3-4x3-4", enc_loop_conformer_4_4x3_4x3_4, False, None),
-        # the two loops with the same additions, one after the other: CTC after 4, 8, ..., 32
-        # 57 epochs: {"dev-clean": 1.89, "dev-other": 4.13, "test-clean": 2.06, "test-other": 4.57}
-        ("loopconformer-4-4x3-4x3-4-ctcpass", enc_loop_conformer_4_4x3_4x3_4, True, None),
-        # 52 epochs: {"dev-clean": 1.88, "dev-other": 4.16, "test-clean": 2.06, "test-other": 4.56}
-        ("loopconformer-4-4x3-4x3-4-selfcond", enc_loop_conformer_4_4x3_4x3_4_selfcond, True, loop_aed_model_def),
-        (
-            "loopconformer-4-4x3-4x3-4-selfcond-inj",
-            enc_loop_conformer_4_4x3_4x3_4_selfcond_inj,
-            True,
-            loop_aed_model_def,
-        ),
-        # 50 epochs: {"dev-clean": 1.90, "dev-other": 4.16, "test-clean": 1.98, "test-other": 4.28}
-        (
-            "loopconformer-4-4x3-4x3-4-selfcond-inj-pass",
-            enc_loop_conformer_4_4x3_4x3_4_selfcond_inj_pass,
-            True,
-            loop_aed_model_def,
-        ),
-        # the best single loop with two passes instead of three: 24 applications, CTC after 4, 12, 20, 24
-        # 66 epochs: {"dev-clean": 1.98, "dev-other": 4.20, "test-clean": 2.05, "test-other": 4.49}
-        ("loopconformer-4-8x2-4-selfcond-inj", enc_loop_conformer_4_8x2_4_selfcond_inj, True, loop_aed_model_def),
-        # the best two loops with two passes each: 24 applications, CTC after 4, 8, 12, 16, 20, 24
-        (
-            "loopconformer-4-4x2-4x2-4-selfcond-inj-pass",
-            enc_loop_conformer_4_4x2_4x2_4_selfcond_inj_pass,
-            True,
-            loop_aed_model_def,
-        ),
-    ]:
-        name = f"{name}-D1024-spm10k-aedctc-{budget}"
-        model_config = {**model_aed_dec6, "enc_build_dict": enc, "enc_aux_logits_share_weights": True}
-        ctc = {"aux_loss_layers": loop_ctc_layers(enc["groups"], every_pass=every_pass)}
-        last = ctc["aux_loss_layers"][-1]
-        opts = dict(model_def=model_def) if model_def else {}
-        opts.update(hours=hours, task=task, prefix=f"{prefix}/aed/")
-        model = train(name, model_config, config, lr=lr, config_updates=ctc, **opts)
-        # the fed back models need their CTC head in the AED rescoring forwards as well
-        fed_back = {"aux_loss_layers": [last]} if model_def else None
-        recog(name, model, task=task, ctc_layer=last, extra_config=fed_back, prefix=f"{prefix}/aed/")
+def train_loop(name, enc, ctc, *, task, config, lr, hours, prefix, budget, recog=recog):
+    # one CTC head for all CTC losses; fed back models need the loop model def and their CTC head in the AED rescoring
+    name = f"{name}-D1024-spm10k-aedctc-{budget}"
+    model_config = {**model_aed_dec6, "enc_build_dict": enc, "enc_aux_logits_share_weights": True}
+    fed_back = "feedback" in enc
+    opts = {"model_def": loop_aed_model_def} if fed_back else {}
+    updates = {"aux_loss_layers": ctc, **({"restart": 1} if f"{prefix}{name}" in _restart else {})}
+    model = train(name, model_config, config, lr=lr, config_updates=updates, task=task, hours=hours, prefix=prefix,
+                  **opts)
+    recog(name, model, task=task, ctc_layer=ctc[-1], prefix=prefix,
+          extra_config={"aux_loss_layers": [ctc[-1]]} if fed_back else None)
+    return model
 
 
 def tables(prefix):
@@ -339,4 +328,3 @@ def dev_score(path, key):
     # one dev score of the last epoch from RETURNN's learning rate file
     data = eval(open(path).read(), {"EpochData": dict, "nan": float("nan"), "inf": float("inf")})
     return data[max(data)]["error"][key]
-
