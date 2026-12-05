@@ -21,26 +21,12 @@ from looped_transformer_2026.configs import (
     config_aed_packed_muon_loquacious,
     model_aed_dec6,
     enc_conformer_l16,
-    enc_conformer_relpos_l16,
-    enc_conformer_ropefull_l16,
-    enc_conformer_l16_ctc2,
-    enc_conformer_l16_ctc2_selfcond,
     enc_trafopp_l16,
-    enc_trafopp_l30,
-    enc_trafopp_l16_d1408,
-    enc_loop_conformer_4_8x3_4,
-    enc_loop_conformer_4_8x3_4_selfcond,
-    enc_loop_conformer_4_8x3_4_selfcond_inj,
-    enc_loop_conformer_4_8x3_4_selfcond_inj_pass,
-    enc_loop_conformer_4_4x3_4x3_4,
-    enc_loop_conformer_4_4x3_4x3_4_selfcond,
-    enc_loop_conformer_4_4x3_4x3_4_selfcond_inj,
-    enc_loop_conformer_4_4x3_4x3_4_selfcond_inj_pass,
-    enc_loop_conformer_4_8x2_4_selfcond_inj,
-    enc_loop_conformer_4_4x2_4x2_4_selfcond_inj_pass,
+    enc_loop_conformer,
 )
-from looped_transformer_2026.loop_aed_model import loop_aed_model_def
 from looped_transformer_2026.train import train
+from looped_transformer_2026.encoder import loop_ctc_layers
+from looped_transformer_2026.sis_recipe.looped_transformer_david import loop_ablation, train_loop
 
 
 def py():
@@ -70,14 +56,16 @@ def py():
     )
 
     name = "conformer-relpos-L16-D1024-spm10k-aedctc-mgpu4-9h"
-    model_config = {**model_aed_dec6, "enc_build_dict": enc_conformer_relpos_l16}
+    enc = dict_update_deep(enc_conformer_l16, None, ["encoder_layer.self_att"])
+    model_config = {**model_aed_dec6, "enc_build_dict": enc}
     model = train(name, model_config, config, lr=lr, task=task, hours=9, prefix=f"{prefix}/aed/")
     aed_ctc_timesync_recog_recomb_auto_scale_batched(
         prefix=f"{prefix}/aed/{name}/aed+ctc", task=task, aed_ctc_model=model, aux_ctc_layer=16, num_shards=8
     )
 
     name = "conformer-ropefull-L16-D1024-spm10k-aedctc-mgpu4-9h"
-    model_config = {**model_aed_dec6, "enc_build_dict": enc_conformer_ropefull_l16}
+    enc = dict_update_deep(enc_conformer_l16, {"encoder_layer.self_att.rope_fraction": 1.0})
+    model_config = {**model_aed_dec6, "enc_build_dict": enc}
     model = train(name, model_config, config, lr=lr, task=task, hours=9, prefix=f"{prefix}/aed/")
     aed_ctc_timesync_recog_recomb_auto_scale_batched(
         prefix=f"{prefix}/aed/{name}/aed+ctc", task=task, aed_ctc_model=model, aux_ctc_layer=16, num_shards=8
@@ -92,7 +80,7 @@ def py():
 
     # the two Transformer++ of the Conformer's size, the deep one with a CTC loss on its last block as well
     name = "trafopp-L30-D1024-spm10k-aedctc-mgpu4-9h"
-    model_config = {**model_aed_dec6, "enc_build_dict": enc_trafopp_l30}
+    model_config = {**model_aed_dec6, "enc_build_dict": {**enc_trafopp_l16, "num_layers": 30}}
     deep = dict_update_deep(config, {"aux_loss_layers": [4, 10, 16, 30]})
     model = train(name, model_config, deep, lr=lr, task=task, hours=9, prefix=f"{prefix}/aed/")
     aed_ctc_timesync_recog_recomb_auto_scale_batched(
@@ -100,7 +88,8 @@ def py():
     )
 
     name = "trafopp-L16-D1408-spm10k-aedctc-mgpu4-9h"
-    model_config = {**model_aed_dec6, "enc_build_dict": enc_trafopp_l16_d1408}
+    enc = dict_update_deep(enc_trafopp_l16, {"out_dim": 1408, "encoder_layer.num_heads": 11})
+    model_config = {**model_aed_dec6, "enc_build_dict": enc}
     model = train(name, model_config, config, lr=lr, task=task, hours=9, prefix=f"{prefix}/aed/")
     aed_ctc_timesync_recog_recomb_auto_scale_batched(
         prefix=f"{prefix}/aed/{name}/aed+ctc", task=task, aed_ctc_model=model, aux_ctc_layer=16, num_shards=8
@@ -128,58 +117,45 @@ def loquacious():
     model = train(name, model_config, loq, lr=lr, task=task, hours=hours, prefix=aed)
     recog_batched(name, model, task=task, prefix=aed)
 
-    # single loop: the middle 8 blocks 3 times, 4 + 8 x 3 + 4 = 32 applications, each row adds one change
-    every = [4, 12, 20, 28, 32]
-    for loop, enc, ctc in [
-        ("4-8x3-4", enc_loop_conformer_4_8x3_4, [4, 28, 32]),
-        ("4-8x3-4-ctcpass", enc_loop_conformer_4_8x3_4, every),
-        ("4-8x3-4-selfcond", enc_loop_conformer_4_8x3_4_selfcond, every),
-        ("4-8x3-4-selfcond-inj", enc_loop_conformer_4_8x3_4_selfcond_inj, every),
-        ("4-8x3-4-selfcond-inj-pass", enc_loop_conformer_4_8x3_4_selfcond_inj_pass, every),
-        # two passes instead of three
-        ("4-8x2-4-selfcond-inj", enc_loop_conformer_4_8x2_4_selfcond_inj, [4, 12, 20, 24]),
-    ]:
-        name = f"loopconformer-{loop}-D1024-spm10k-aedctc-mgpu4-{hours}h"
-        model_config = {**model_aed_dec6, "enc_build_dict": enc, "enc_aux_logits_share_weights": True}
-        # the fed back models need the loop model def and their CTC head in the AED rescoring forwards as well
-        fed_back = "feedback" in enc
-        opts = {"model_def": loop_aed_model_def} if fed_back else {}
-        model = train(name, model_config, loq, lr=lr, config_updates={"aux_loss_layers": ctc}, task=task,
-                      hours=hours, prefix=aed, **opts)
-        recog_batched(name, model, task=task, ctc_layer=ctc[-1], prefix=aed,
-                      extra_config={"aux_loss_layers": [ctc[-1]]} if fed_back else None)
+    opts = dict(task=task, config=loq, lr=lr, hours=hours, prefix=aed, budget=f"mgpu4-{hours}h", recog=recog_batched)
 
-    # two loops: the middle as two loops of 4 blocks, 4 + 4 x 3 + 4 x 3 + 4 = 32 applications, the same changes
-    every = [4, 8, 12, 16, 20, 24, 28, 32]
-    for loop, enc, ctc in [
-        ("4-4x3-4x3-4", enc_loop_conformer_4_4x3_4x3_4, [4, 16, 28, 32]),
-        ("4-4x3-4x3-4-ctcpass", enc_loop_conformer_4_4x3_4x3_4, every),
-        ("4-4x3-4x3-4-selfcond", enc_loop_conformer_4_4x3_4x3_4_selfcond, every),
-        ("4-4x3-4x3-4-selfcond-inj", enc_loop_conformer_4_4x3_4x3_4_selfcond_inj, every),
-        ("4-4x3-4x3-4-selfcond-inj-pass", enc_loop_conformer_4_4x3_4x3_4_selfcond_inj_pass, every),
-        # two passes each instead of three
-        ("4-4x2-4x2-4-selfcond-inj-pass", enc_loop_conformer_4_4x2_4x2_4_selfcond_inj_pass, every[:6]),
-    ]:
-        name = f"loopconformer-{loop}-D1024-spm10k-aedctc-mgpu4-{hours}h"
-        model_config = {**model_aed_dec6, "enc_build_dict": enc, "enc_aux_logits_share_weights": True}
-        fed_back = "feedback" in enc
-        opts = {"model_def": loop_aed_model_def} if fed_back else {}
-        model = train(name, model_config, loq, lr=lr, config_updates={"aux_loss_layers": ctc}, task=task,
-                      hours=hours, prefix=aed, **opts)
-        recog_batched(name, model, task=task, ctc_layer=ctc[-1], prefix=aed,
-                      extra_config={"aux_loss_layers": [ctc[-1]]} if fed_back else None)
+    # single loop: the middle 8 blocks 3 times, 4 + 8 x 3 + 4 = 32 applications
+    loop_ablation("4-8x3-4", [(4, 1), (8, 3), (4, 1)], **opts)
+    # two passes instead of three, with self-conditioned CTC and injection
+    enc = {**enc_loop_conformer, "groups": [(4, 1), (8, 2), (4, 1)], "feedback": "every_pass", "injection": True}
+    train_loop("loopconformer-4-8x2-4-selfcond-inj", enc, loop_ctc_layers(enc["groups"]), **opts)
 
-    # controls without a loop: the Conformer with the CTC losses of the two loops, after every 2 blocks, one head
-    ctc = [2, 4, 6, 8, 10, 12, 14, 16]
-    for selfcond, enc in [("", enc_conformer_l16_ctc2), ("-selfcond", enc_conformer_l16_ctc2_selfcond)]:
-        name = f"conformer-L16-ctc2{selfcond}-D1024-spm10k-aedctc-mgpu4-{hours}h"
-        model_config = {**model_aed_dec6, "enc_build_dict": enc, "enc_aux_logits_share_weights": True}
-        fed_back = "feedback" in enc
-        opts = {"model_def": loop_aed_model_def} if fed_back else {}
-        model = train(name, model_config, loq, lr=lr, config_updates={"aux_loss_layers": ctc}, task=task,
-                      hours=hours, prefix=aed, **opts)
-        recog_batched(name, model, task=task, ctc_layer=ctc[-1], prefix=aed,
-                      extra_config={"aux_loss_layers": [ctc[-1]]} if fed_back else None)
+    # two loops: the middle as two loops of 4 blocks, 4 + 4 x 3 + 4 x 3 + 4 = 32 applications
+    loop_ablation("4-4x3-4x3-4", [(4, 1), (4, 3), (4, 3), (4, 1)], **opts)
+    # two passes each instead of three, with all additions
+    enc = {**enc_loop_conformer, "groups": [(4, 1), (4, 2), (4, 2), (4, 1)], "feedback": "every_pass"}
+    enc = {**enc, "injection": True, "pass_embedding": True}
+    train_loop("loopconformer-4-4x2-4x2-4-selfcond-inj-pass", enc, loop_ctc_layers(enc["groups"]), **opts)
+    # the pass in every looped block instead of the pass embedding: a scale and shift per pass in its norms (adaLN)
+    enc = {**enc_loop_conformer, "groups": [(4, 1), (4, 3), (4, 3), (4, 1)], "feedback": "every_pass"}
+    enc = {**enc, "injection": True, "pass_norm": True}
+    train_loop("loopconformer-4-4x3-4x3-4-selfcond-inj-passnorm", enc, loop_ctc_layers(enc["groups"]), **opts)
+
+    # Albert's variants of the best loop: two loops, self-conditioned CTC, injection, pass embedding
+    best = {**enc_loop_conformer, "groups": [(4, 1), (4, 3), (4, 3), (4, 1)], "feedback": "every_pass"}
+    best = {**best, "injection": True, "pass_embedding": True}
+    ctc = loop_ctc_layers(best["groups"])
+    # every loop starts from a zero state, its input is injected before every pass, the first as well
+    train_loop("loopconformer-4-4x3-4x3-4-selfcond-inj-pass-h0zero", {**best, "init": "zero"}, ctc, **opts)
+    # no coda, its 4 blocks are in the prelude: 8 + 4 x 3 + 4 x 3 = 32 applications
+    enc = {**best, "groups": [(8, 1), (4, 3), (4, 3)]}
+    train_loop("loopconformer-8-4x3-4x3-selfcond-inj-pass", enc, loop_ctc_layers(enc["groups"]), **opts)
+    # truncated backprop (Geiping et al. 2025): only the last pass of each loop gets gradients
+    train_loop("loopconformer-4-4x3-4x3-4-selfcond-inj-pass-bp1", {**best, "backprop_passes": 1}, ctc, **opts)
+    enc = {**best, "init": "zero", "backprop_passes": 1}
+    train_loop("loopconformer-4-4x3-4x3-4-selfcond-inj-pass-h0zero-bp1", enc, ctc, **opts)
+
+    # controls without a loop: the Conformer in 8 groups of 2 blocks, a CTC loss after each like the two loops
+    enc = {**enc_loop_conformer, "groups": [(2, 1)] * 8}
+    train_loop("conformer-L16-ctc2", enc, loop_ctc_layers(enc["groups"]), **opts)
+    # + self-conditioned CTC
+    enc = {**enc, "feedback": "every_pass"}
+    train_loop("conformer-L16-ctc2-selfcond", enc, loop_ctc_layers(enc["groups"]), **opts)
 
 
 def recog_batched(name, model, *, task, ctc_layer=None, extra_config=None, prefix):

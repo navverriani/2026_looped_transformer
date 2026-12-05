@@ -268,6 +268,32 @@ def test_pass_embedding():
     assert not torch.allclose(run(emb, x, time)[0], run(plain, x, time)[0], atol=1e-3)
 
 
+def test_pass_norm():
+    # zero at the start: the plain loop; a scale and shift per pass in the 5 norms of the looped blocks only
+    feat, x, time = features()
+    groups = [(1, 1), (2, 3), (1, 1)]
+    plain = rf.build_from_dict(enc_dict(LoopEncoder, conformer, groups=groups), feat)
+    ada = rf.build_from_dict(enc_dict(LoopEncoder, conformer, groups=groups, pass_norm=True), feat)
+    params = dict(plain.named_parameters())
+    tables = {n: p for n, p in ada.named_parameters() if ".pass_s" in n}
+    assert len(tables) == 2 * 5 * 2 and all(n.startswith("layers.groups.1.") for n in tables)
+    for n, p in ada.named_parameters():
+        if n not in tables:
+            p.raw_tensor.data.copy_(params[n.replace("_norm.norm.", "_norm.")].raw_tensor.data)
+    assert torch.allclose(run(ada, x, time)[0], run(plain, x, time)[0], atol=1e-5)
+    with global_config_ctx(Config()):
+        rf.init_train_step_run_ctx(train_flag=True)
+        y, _ = ada(x, in_spatial_dim=time)
+    y.raw_tensor.square().sum().backward()
+    for n, p in tables.items():
+        grad = p.raw_tensor.grad
+        assert grad.shape[0] == 3 and all(grad[i].abs().sum() > 0 for i in range(3)), n
+    # once trained away from zero, the passes differ
+    for p in tables.values():
+        p.raw_tensor.data.copy_(0.5 * torch.randn(3, 32))
+    assert not torch.allclose(run(ada, x, time)[0], run(plain, x, time)[0], atol=1e-3)
+
+
 def test_every_pass_feedback():
     # the prediction is fed back after every pass of every group but the last: before passes 1, 2, 3 and the coda
     feat, time = Dim(3, name="feat"), Dim(5, name="time")
@@ -284,6 +310,86 @@ def test_every_pass_feedback():
     layers.feedback = lambda v: v * 0.0
     plain = LoopLayers([Identity(feat) for _ in range(3)], groups=[(1, 1), (1, 3), (1, 1)], injection=True)
     assert torch.allclose(layers(x, spatial_dim=time).raw_tensor, plain(x, spatial_dim=time).raw_tensor)
+
+
+def test_init_state():
+    # the loop starts from zero, its input x comes by the injection before every pass: 0.5 x, x, 1.5 x
+    feat, time = Dim(3, name="feat"), Dim(5, name="time")
+    x = rf.random_normal([time, feat])
+    groups = [(1, 1), (1, 3), (1, 1)]
+    layers = LoopLayers([Identity(feat) for _ in range(3)], groups=groups, injection=True, init="zero")
+    assert torch.allclose(layers(x, spatial_dim=time).raw_tensor, x.raw_tensor * 1.5)
+    # with the prediction fed back (2 v): 2 x + 0.5 x, then 3 v + 0.5 x twice, then 3 v in the coda
+    opts = dict(groups=groups, injection=True, init="zero", feedback="every_pass")
+    layers = LoopLayers([Identity(feat) for _ in range(3)], **opts)
+    layers.feedback = lambda v: v * 2.0
+    assert torch.allclose(layers(x, spatial_dim=time).raw_tensor, x.raw_tensor * ((2.5 * 3 + 0.5) * 3 + 0.5) * 3)
+    # "learned" starts as "zero", and its vector is trained
+    layers = LoopLayers([Identity(feat) for _ in range(3)], groups=groups, injection=True, init="learned")
+    y = layers(x, spatial_dim=time)
+    assert torch.allclose(y.raw_tensor, x.raw_tensor * 1.5)
+    y.raw_tensor.sum().backward()
+    assert layers.inputs["group1"].init_state.raw_tensor.grad.abs().sum() > 0
+    # "noise": a new state in every call, of the shape of the input
+    layers = LoopLayers([Identity(feat) for _ in range(3)], groups=groups, injection=True, init="noise")
+    a, b = layers(x, spatial_dim=time), layers(x, spatial_dim=time)
+    assert a.raw_tensor.shape == x.raw_tensor.shape and not torch.allclose(a.raw_tensor, b.raw_tensor)
+    # without a coda: the last pass of the last loop is the output of the encoder
+    feat, x, time = features()
+    enc = rf.build_from_dict(enc_dict(LoopEncoder, conformer, groups=[(2, 1), (1, 3), (1, 3)], injection=True), feat)
+    y, out = run(enc, x, time)
+    assert len(enc.layers) == 8 and torch.equal(out["7"], y)
+
+
+def loss_backward(enc, x, time):
+    with global_config_ctx(Config()):
+        rf.init_train_step_run_ctx(train_flag=True)
+        y, _ = enc(x, in_spatial_dim=time)
+    y.raw_tensor.square().sum().backward()
+
+
+def test_backprop_passes():
+    # only the last pass of the loop gets gradients: the same output, the vectors of passes 1 and 2 are not trained
+    feat, x, time = features()
+    groups = [(1, 1), (2, 3), (1, 1)]
+    opts = dict(groups=groups, injection=True, pass_embedding=True)
+    full = rf.build_from_dict(enc_dict(LoopEncoder, conformer, **opts), feat)
+    cut = rf.build_from_dict(enc_dict(LoopEncoder, conformer, backprop_passes=1, **opts), feat)
+    copy_params(full, cut, lambda n: n)
+    assert torch.allclose(run(cut, x, time)[0], run(full, x, time)[0], atol=1e-5)
+    loss_backward(full, x, time)
+    loss_backward(cut, x, time)
+    grad = full.layers.inputs["group1"].pass_embedding.raw_tensor.grad
+    assert all(grad[i].abs().sum() > 0 for i in range(3))
+    grad = cut.layers.inputs["group1"].pass_embedding.raw_tensor.grad
+    assert grad[2].abs().sum() > 0 and grad[:2].abs().sum() == 0
+    # the prelude gets its gradient by the injection into the last pass, without the injection it gets none
+    used = {n for n, p in full.named_parameters() if ".groups.0." in n and p.raw_tensor.grad is not None}
+    assert used and all(p.raw_tensor.grad.abs().sum() > 0 for n, p in cut.named_parameters() if n in used)
+    plain = rf.build_from_dict(enc_dict(LoopEncoder, conformer, groups=groups, backprop_passes=1), feat)
+    loss_backward(plain, x, time)
+    prelude = [p.raw_tensor.grad for n, p in plain.named_parameters() if ".groups.0." in n]
+    assert prelude and all(g is None or g.abs().sum() == 0 for g in prelude)
+
+
+def test_aed_train_step_backprop():
+    # Albert's AED training with gradients only through the last pass, self-conditioned CTC at every position
+    aux = [1, 3, 5, 6]
+    with global_config_ctx(Config({"aux_loss_layers": aux})):
+        opts = dict(feedback="every_pass", injection=True, pass_embedding=True, backprop_passes=1)
+        model = aed_model(aux, **opts)
+        attach_posterior_feedback(model, layers=model.encoder.layers, ctc_output_layer=model.enc_aux_logits_6)
+        train_step(model, aux)
+
+
+@pytest.mark.parametrize("init", ["zero", "learned", "noise"])
+def test_aed_train_step_init(init):
+    # Albert's AED training with the initial state, self-conditioned CTC and pass embedding: all parameters trained
+    aux = [1, 3, 5, 6]
+    with global_config_ctx(Config({"aux_loss_layers": aux})):
+        model = aed_model(aux, feedback="every_pass", injection=True, pass_embedding=True, init=init)
+        attach_posterior_feedback(model, layers=model.encoder.layers, ctc_output_layer=model.enc_aux_logits_6)
+        train_step(model, aux)
 
 
 def test_aed_train_step():
