@@ -784,3 +784,55 @@ min, MDM 95-102 min per run. Success in % on the held-out pairs, seeds 0-2, mean
 - Training compute is not equal: D needs 1.4x the time per step of MDM (4.5M vs 8.8M parameters, but the shared
   blocks run in a loop, plus the self-conditioning pass). In training time D at 40k (142 min) compares to MDM at about
   57k steps, which was not run.
+
+### Generation by insertion and canonical targets (notebook C, Kaggle 2026-12-12)
+
+`--exp insert` and `--exp canon` (code: `flexmaze/insert.py`, `TrainConfig(mode="insert")`,
+`TrainConfig.canonical_targets`). 2x T4, 09:17-15:50. Training: looped insertion model with detours 96-98 min, deep
+insertion model 78 min, looped without detours 60 min, D with canonical targets 116 min, MDM 79 min.
+
+- Insertion model (Insertion Transformer, Stern et al. 2019, balanced binary tree order): the canvas holds a partial
+  path, then PAD. Generation starts from the subgoals; each pass predicts, at the position of every cell but the last,
+  the middle cell of the missing segment up to the next cell, or PAD if nothing is missing; all gaps in parallel;
+  stops when nothing is inserted (`ins-<S>`: at most S passes). Training states: with probability 0.5 the path after
+  0-7 rounds of perfect middle insertion from the subgoals, else every cell kept with a random probability; the
+  subgoals always kept; cross-entropy on the gaps. `flex-insert-loop`: A + self-conditioning, fixed 4 loops (4.5M
+  params); `flex-insert-deep`: 10 blocks, no loop (8.8M).
+- Canonical targets: the detour data, but the training target is the shortest path through the given subgoals
+  (`data.through_subgoals`), unique per input; the evaluation unchanged (one random path of each held-out pair).
+
+Success in % on the held-out pairs (with detours unless stated; insertion with 16 passes at most, 8 or 12 give the
+same within 0.1 except K=7 with 8: 99.6):
+
+| Model, decoding | Runs | Block applications | K=2 | K=7 | K=12 |
+|---|---|---|---|---|---|
+| Insertion, looped | seeds 0-2 | 45-63 (4.5-6.3 passes) | 100.0 (99.9-100.0) | 99.7 (99.6-100.0) | 100.0 (99.9-100.0) |
+| Insertion, deep (10 blocks) | seed 0 | about the same | 100.0 | 99.3 | 100.0 |
+| Insertion, looped, without detours | seed 0 | 39-62 | 98.4 | 99.9 | 99.7 |
+| D, canonical targets, warm1-128 | seed 0 | 512 | 89.1 | 61.2 | 50.0 |
+| D, canonical targets, cold4rn-64 | seed 0 | 640 | 91.7 | 62.5 | 55.3 |
+| MDM, canonical targets, 256 steps | seed 0 | 2560 | 79.9 | 51.6 | 41.2 |
+| MDM, canonical targets, confrn-64 | seed 0 | 640 | 91.7 | 65.1 | 59.3 |
+| D, detour targets, warm1-128 (seed 0) | seed 0 | 512 | 91 | 64 | 59 |
+| D, detour targets, cold4rn-64 (seed 0) | seed 0 | 640 | 86.0 | 56.7 | 43.3 |
+| MDM, detour targets, 256 steps (seed 0) | seed 0 | 2560 | 76.8 | 38.9 | 32.5 |
+| MDM, detour targets, confrn-64 (seed 0) | seed 0 | 640 | 90.7 | 52.8 | 41.1 |
+| Paper: MDM / FlexMDM | | | 68.4 / 92.3 | 29.3 / 90.4 | 24.2 / 90.0 |
+
+- Insertion solves the detours: 99.6-100% at every K in every seed, above the paper's FlexMDM (90%), with fewer block
+  applications than any other decoder (passes per path: mean 6.3 / 5.1 / 4.5 at K = 2 / 7 / 12, at most 11). The loop
+  does not matter here: the deep insertion model is as good (one run), the looped one has half the parameters.
+- Checked: the generation sees only the subgoals and its own partial path (`insert_generate`), not the target. The
+  outputs are almost always the shortest path through the subgoals (local diagnostic `path_lengths.py`, seed 0, the
+  successes: equal to it 80 / 90 / 94%, mean length ratio 1.02 / 1.01 / 1.00, 90% quantile 1.08 / 1.02 / 1.00; D with
+  warm1-128 at K=2: 58%, ratio 1.05). They are longer than the evaluated target path at K=2 (28 vs. 39 cells on
+  average), because that target is a random one of up to 10 paths, mostly a detour. 15-17% of the outputs at K=7/12
+  revisit cells, as does the shortest path through such subgoals when one lies in a dead end. Interpretation: the
+  argmax of the middle cell is the most common choice over the training paths, which is that of the shortest path.
+- Without detours insertion is also the best (98.4 / 99.9 / 99.7, one run; D cold4rn-32: 93.2 / 98.5 / 99.0, 3 seeds).
+- Canonical targets (one run each): a unique target helps MDM at K=7/12 (+13 / +9 points with 256 steps, +12 / +18
+  with re-noising), D partly (cold4rn-64 +6 / +12, warm1-128 -3 / -9), but all fixed-canvas models stay at 50-65%
+  at K=7/12, and skip subgoals in 18 / 21% (MDM confrn-64; with detour targets 26 / 34%). So several valid targets per
+  input are only a part of the problem. The rest: with subgoals on detours the shortest path through them is a chain
+  of shortest segments, and the canvas position of each subgoal is the sum of the segment lengths before it, which a
+  fixed canvas has to get exactly right (interpretation, not tested). Insertion never needs a position.

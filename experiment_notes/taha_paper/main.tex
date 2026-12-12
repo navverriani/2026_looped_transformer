@@ -1,0 +1,455 @@
+% Status report, Taha's part (FlexMDM maze benchmark). Build: tectonic main.tex
+% Layout as the ICASSP template (spconf): US letter, 7 in text width, two columns, 9 pt Times.
+\documentclass[9pt,letterpaper]{extarticle}
+\usepackage[letterpaper,textwidth=7in,textheight=9in,top=0.85in,columnsep=0.31in]{geometry}
+\usepackage{fontspec}
+\setmainfont{texgyretermes}[Extension=.otf,UprightFont=*-regular,BoldFont=*-bold,ItalicFont=*-italic,BoldItalicFont=*-bolditalic]
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{array,multirow}
+\usepackage{titlesec}
+\usepackage[labelfont=bf,labelsep=period,font=normalsize,skip=4pt]{caption}
+\usepackage[hidelinks]{hyperref}
+
+\captionsetup[figure]{name=Fig.}
+\titleformat{\section}{\centering\normalsize\bfseries}{\thesection.}{0.5em}{\MakeUppercase}
+\titlespacing*{\section}{0pt}{9pt}{5pt}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection.}{0.5em}{}
+\titlespacing*{\subsection}{0pt}{7pt}{3pt}
+\setlength{\parindent}{1em}\setlength{\emergencystretch}{1.5em}
+\newcommand{\para}[1]{\par\vspace{3pt}\noindent\textbf{#1}\hspace{0.35em}}
+\newcommand{\tbd}{---}
+\renewcommand{\arraystretch}{1.08}
+\setlength{\tabcolsep}{3.2pt}
+\renewcommand{\topfraction}{0.95}\renewcommand{\dbltopfraction}{0.95}\renewcommand{\textfraction}{0.05}
+\renewcommand{\floatpagefraction}{0.9}\renewcommand{\dblfloatpagefraction}{0.9}
+\setcounter{topnumber}{3}\setcounter{dbltopnumber}{2}\setcounter{totalnumber}{6}
+
+\begin{document}
+
+\twocolumn[{
+\begin{center}
+{\fontsize{12}{14.5}\selectfont\bfseries A LOOPED TRANSFORMER AS A MASKED DIFFUSION MODEL\\FOR PATHS THROUGH A MAZE}\\[30pt]
+{\fontsize{12}{14.5}\selectfont Machine Learning and Human Language Technology Group, RWTH Aachen University, Germany\\
+Status report, December 12, 2026.}
+\end{center}
+\vspace{14pt}
+}]
+
+\begin{center}\textbf{ABSTRACT}\end{center}
+\vspace{-4pt}
+\noindent A looped Transformer applies the same blocks several times, so compute can grow without new parameters.
+Masked diffusion models (MDM) also spend more compute on the same parameters, one denoising step after the other.
+We test whether the loops of a looped Transformer can take the place of the denoising steps, on the maze benchmark of
+flexible-length masked diffusion (FlexMDM): a path through a fixed $41\times41$ maze has to visit $K = 2$, 7 or 12
+given subgoals in order. A looped model with 2 shared blocks (4.5M parameters), trained to predict the path in one
+pass, reaches 60 to 81\,\% success on held-out start-goal pairs and does not improve beyond 4 to 6 loops. Trained with
+the masking objective of MDM and decoded step by step with hard decisions, the same model is as good as an MDM with
+10 blocks (8.8M parameters) and its random-order sampler with 20 times fewer block applications (87.5 vs.\ 86.3\,\%
+at $K=2$). With re-noising during decoding, both reach 93 to 94\,\% at $K=2$ and 99\,\% at $K=12$ with 320 block
+applications, and are equal at equal compute; after 40k instead of 20k training steps they reach 97.5 and 98\,\% at
+$K=2$. A random number of loops in training makes no difference for the step-by-step decoding. With detours, i.e.\
+several valid paths per pair, both models skip subgoals on their fixed-length canvas and reach at most 65 and
+60\,\% at $K = 7$ and 12, where FlexMDM reports 90\,\%, also when trained on a unique target. Generation by
+insertion solves this case: the looped model, trained to insert the middle cell of every gap of a partial path,
+reaches 100, 99.7 and 100\,\% with 5 passes on average, almost always on the shortest path through the subgoals.
+Most numbers are means over three training runs.
+
+\vspace{4pt}
+\noindent\textbf{\textit{Index Terms}}--- looped Transformer, masked diffusion, weight sharing, self-conditioning,
+insertion, path planning
+
+\section{Introduction}
+
+\begin{table*}[t]
+\caption{\textbf{Results without detours}, success [\%] on held-out pairs, means over three runs (B at 40k: one run).
+Block applications per generated path. One pass: from an empty canvas with $k$ loops. MDM: $S$ steps in random order.
+warm1, cold4, cold4r: decoders of D (Section~2). Re-noising: a random part of the decided positions is masked again
+after every step. Insertion: at most 16 passes, 3.9 to 6.2 on average, one run. Empty: not trained.}
+\label{tab:main}
+\centering
+\begin{tabular}{|l|l|r||r|r|r||r|r|r|}
+\hline
+\multirow{2}{*}{Model} & \multirow{2}{*}{Decoding} & Block & \multicolumn{3}{c||}{20k steps} & \multicolumn{3}{c|}{40k steps} \\
+ & & appl. & $K=2$ & $K=7$ & $K=12$ & $K=2$ & $K=7$ & $K=12$ \\
+\hline
+A & one pass, 4 loops & 10 & 46.6 & 66.2 & 71.6 & & & \\
+B & one pass, 4 loops & 10 & 60.2 & 76.9 & 80.8 & 76.7 & 88.7 & 94.0 \\
+MDM & 1 step & 10 & 50.2 & 73.2 & 78.4 & 72.7 & 90.1 & 94.1 \\
+D & one pass, 4 loops & 10 & 55.3 & 81.6 & 86.0 & 77.9 & 95.5 & 97.2 \\
+D & one pass, 16 loops & 34 & 65.6 & 91.1 & 95.2 & 85.0 & 98.0 & 99.1 \\
+\hline
+D & warm1-8 & 32 & 77.9 & 92.8 & 95.9 & 90.0 & 98.0 & 99.3 \\
+MDM & 8 steps & 80 & 76.3 & 90.4 & 93.6 & 88.1 & 96.8 & 98.6 \\
+D & cold4r-8 & 80 & 77.6 & 92.9 & 95.2 & 89.0 & 98.5 & 99.2 \\
+D & warm1-32 & 128 & 87.5 & 95.8 & 97.2 & 94.9 & 98.4 & 99.6 \\
+MDM & 32 steps & 320 & 83.6 & 94.1 & 96.4 & 93.0 & 97.7 & 99.1 \\
+D & cold4r-32 & 320 & 84.8 & 96.6 & 98.0 & 93.2 & 99.3 & 99.6 \\
+MDM & 256 steps & 2560 & 86.3 & 95.6 & 96.9 & 94.0 & 98.6 & 99.2 \\
+\hline
+MDM & 8 steps, re-noising & 80 & 86.0 & 95.0 & 97.4 & 93.9 & 98.7 & 99.4 \\
+D & cold4-8, re-noising & 80 & 85.2 & 96.4 & 98.0 & 93.6 & 99.2 & 99.6 \\
+MDM & 32 steps, re-noising & 320 & 94.0 & 97.8 & 99.0 & \textbf{98.0} & 99.4 & 99.7 \\
+D & cold4-32, re-noising & 320 & 93.2 & 98.5 & 99.0 & 97.5 & \textbf{99.8} & 99.7 \\
+\hline
+Insertion & looped & 39--62 & \textbf{98.4} & \textbf{99.9} & \textbf{99.7} & & & \\
+\hline
+\end{tabular}
+\end{table*}
+
+Depth in a Transformer [1] can come from repetition instead of more blocks. Universal Transformers [2] share one block
+over all layers, and looped Transformers [3--5] run a group of blocks several times, so that compute can grow without
+new parameters. On algorithmic tasks, recurrent networks that run more iterations at test time can solve larger
+instances than seen in training [6].
+
+Masked diffusion models (MDM) [7--9] spend test-time compute in a different way. They generate a sequence in several
+steps, and every step fixes some of the masked tokens, which are input to the next step. Both models refine a draft
+with the same parameters. We ask whether the loops of a looped Transformer can be used as the denoising steps of an
+MDM, and how the two compare at equal compute. Our companion report on speech recognition [10] asks whether loops pay
+under a fixed training budget. Here we use a task where the reference is masked diffusion: the maze benchmark of
+FlexMDM [11]. There, an MDM with a fixed-length canvas fails when the input does not fix the path, and a model that
+inserts tokens does not.
+
+We compare a looped model trained to predict the path, an MDM, and the looped model trained with the objective of
+the MDM, with several decoders, at equal generation compute counted in block applications. Figure~\ref{fig:maze}
+shows the task and Figure~\ref{fig:compute} the main result. For the case with detours we add generation by
+insertion (Section~3.5).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/maze.pdf}
+\caption{\textbf{The task}, $K = 7$, held-out pairs. Black: walls. (a) Without detours: the target is the shortest
+path, and D (warm1-32) finds it. (b) With detours: one of up to 10 valid paths is the target. D (warm1-128) visits
+subgoal 6 before 5, a failure that does not occur without detours.}
+\label{fig:maze}
+\end{figure}
+
+\section{Task and models}
+
+\para{Task.} We follow Section~5.1.2 and Appendix~F.2 of [11] where they are specific. The maze is their recursive
+division maze with extra doors, $41\times41$ grid positions with 1092 free cells and many loops. The input is $K$
+subgoals $g_1, \ldots, g_K$, $K \in \{2, 7, 12\}$, where $g_1$ is the start and $g_K$ the goal. The maze itself is not
+given to the model. Per $K$ there are 15\,000 random start-goal pairs, of which 5\,\% (750) are held out. A held-out
+pair does not occur in training, in either direction and for any $K$. The target is the shortest path from start to
+goal (breadth-first search, BFS), and the $K-2$ inner subgoals are sampled uniformly on it. One model is trained for
+all three $K$. A path is a success if it starts at $g_1$, ends at $g_K$, uses only free cells, moves between
+neighboring cells, and visits the subgoals in order, as in [11]. Since the maze has loops, other paths than the target
+can be a success.
+
+\para{Detours.} In [11], ``controlled detours'' give up to 10 valid paths per pair, but the procedure is not described.
+We follow the reconstruction of xlm-core [12] of a later description [13]: up to 9 alternatives per pair, each of which
+replaces a segment of the shortest path by a longer detour that does not cross the rest of the path. Every path is one
+training example with its own subgoals, about 430k instead of 43k. Then the input fixes neither the path nor its
+length. In the evaluation one random path of each held-out pair gives the subgoals.
+
+\para{Sequence.} The input has 12 subgoal slots (unused ones PAD), a separator, and a canvas of 79 positions (128 with
+detours). Every canvas position is a cell or PAD after the end of the path. A cell is embedded as the sum of a vector
+for free cells and vectors for its row and column. All models have dimension 256, 8 heads, global attention with
+rotary positions [14], and dropout 0.1. The FlexMDM paper uses a DiT [15] of 8 layers with the same dimension.
+
+\para{Models.} \emph{A} is a looped model: a prelude block, 2 shared blocks that run $k$ times, and a coda block. The
+prelude output is injected again before every loop, and the state is normalized with RMSNorm [16] after every loop.
+It is trained with $k=4$ to predict the whole canvas in one pass. \emph{B} adds self-conditioning [17]: after every
+loop the softmax of the prediction on the state is embedded and added to the canvas input of the next loop, with an
+auxiliary loss ($0.2\times$ the cross-entropy of these predictions). B is trained with a random number of loops,
+$k \in \{2, \ldots, 12\}$, and gradients through the last 4 loops. A has 4.1M parameters, B 4.5M. \emph{MDM} has 10
+blocks without loops (8.8M parameters). Every target token is masked with probability $t \sim U(0.02, 1)$, and the
+cross-entropy is computed on the masked positions, without time conditioning [8, 9]. \emph{D}, proposed in our group,
+is B trained with the objective of MDM: masked canvas, the same loss, with self-conditioning and random loops as in B.
+
+\para{Decoding.} A \emph{block application} is one block applied to the whole sequence. We count them per generated
+path as our measure of generation compute. A pass of A, B or D with $k$ loops costs $2k+2$, a step of MDM 10. MDM
+samples in $S$ steps: every step fixes the argmax token at the same number of masked positions, chosen at random
+(random order). D can do the same with its loops:
+\emph{warm1-$S$} runs one continuous loop. In each of the $S$ steps it runs one loop, with the state and the
+self-conditioning carried over, and then fixes the most confident masked positions (4 block applications per step).
+\emph{cold4-$S$} runs a new pass of 4 loops per step on the current canvas (10 per step, as an MDM step), and
+\emph{cold4r} fixes random positions instead of the most confident ones. With \emph{re-noising}, every step fills the
+masked positions with the predicted tokens and then keeps a random subset of all positions, which grows linearly to
+all positions in the last step. The others are masked again and predicted anew, so a decided token can still change. This is remasking as in ReMDM [18], or Mask-Predict [19] with
+random instead of the least confident positions. We use it for D (cold4-$S$) and for MDM.
+
+\para{Insertion.} For the detours we train generation by insertion as in the Insertion Transformer [20], with the
+canvas of a partial path. Generation starts from the subgoals. In every step the model predicts, for each gap between
+two consecutive cells, the cell in the middle of the missing segment or PAD if nothing is missing, for all gaps in
+parallel, and stops when nothing is inserted. A path of length $L$ needs about $\log_2 L$ passes, each one pass of
+the model (10 block applications). In training the canvas holds a partial target path: with probability 0.5 the path
+after 0 to 7 rounds of such middle insertions from the subgoals, otherwise every cell kept with a random probability,
+the subgoals always kept. The loss is the cross-entropy at the gaps. We train a looped model (A with
+self-conditioning, 4 loops, 4.5M parameters) and a model with 10 blocks without loops (8.8M). As a diagnostic we also train D and
+MDM on the detour data with \emph{canonical targets}: the shortest path through the given subgoals, which is unique.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figs/compute.pdf}
+\caption{\textbf{Success over generation compute} without detours, 20k training steps, means over three runs.
+Block applications: Transformer blocks applied to the whole sequence per generated path ($2k+2$ for one pass with $k$
+loops, 4 per warm1 step, 10 per MDM or cold4 step). Hollow markers: MDM (8.8M parameters), filled: B and D (4.5M).
+Points below 40\,\% (one pass with one or two loops) are outside the plot.}
+\label{fig:compute}
+\end{figure*}
+
+\section{Experiments}
+
+\subsection{Setup}
+
+All models are trained in PyTorch with AdamW, learning rate $5\cdot10^{-4}$ with 500 warmup steps and cosine decay,
+weight decay 0.01, batch size 64, for 20k steps (40k where stated). The evaluation uses an exponential moving average of the weights
+(decay 0.999). Every model is trained three times (seeds 0, 1, 2), each on one T4 GPU, and we report the mean over the
+three runs. One run evaluates 750 held-out pairs per $K$, so its standard error is about 1.5 to 1.8 points. The
+training takes 70 min for B, 50 min for MDM and 72 min for D (20k steps), and 99 min for MDM and 142 min for D
+(40k steps). So D needs 1.4 times the training time per step of MDM: its blocks run in a loop, and self-conditioning
+needs the output layer after every loop.
+
+
+\subsection{Results without detours}
+
+\para{One pass.} Table~\ref{tab:main} and Figure~\ref{fig:compute} show all models without detours. With 10 block
+applications, B is better than MDM with one step at $K=2$ (60.2 vs.\ 50.2\,\%), with half the parameters. The gap
+shrinks with $K$ (80.8 vs.\ 78.4\,\% at $K=12$) and with training (at 40k steps 76.7 vs.\ 72.7\,\% at $K=2$, one run
+of B). B is 9 to 14 points better than A, mostly from self-conditioning (Section~3.4). More loops do not help B: it reaches a fixed point after 4 to
+6 loops (61.9\,\% at $K=2$ with 64 loops). MDM turns more steps into accuracy, up to 86.3\,\% with 256 steps.
+
+\para{D.} With the objective of MDM, the loops of the same model become useful. In one pass, D improves up to about
+16 loops (65.6, 91.1 and 95.2\,\%), and with step-by-step decoding it is the best model at low compute. warm1-8 with
+32 block applications is as good as MDM with 8 steps (80), and warm1-32 with 128 is as good as MDM with 256 steps
+(2560), at all $K$. This holds at 40k steps as well (94.9 vs.\ 94.0\,\% at $K=2$). The count leaves out the output
+layer and the self-conditioning embedding. Counted as blocks, they add 0.44 and 0.89 blocks per step, and the factor
+becomes about 16 instead of 20. In the continuous loop the most confident positions must be fixed first. With random
+positions (warm1r-8), D reaches only 16.0\,\% at $K=2$. With a new pass per step it is the other way round: cold4r is
+better than cold4 with the most confident positions (77.6 vs.\ 71.0\,\% at $K=2$ with 8 steps).
+
+\para{Re-noising.} Masking decided positions again gives the best results of all decoders, for both models
+(Table~\ref{tab:main}, bottom). With 32 steps it adds 5.7, 2.7 and 1.8 points to D over warm1-32, and 10.4, 3.7 and
+2.6 points to MDM over random order, in every run and at every $K$. With 16 steps both are above all decoders without
+re-noising. At equal compute D and MDM are equal (93.2 vs.\ 94.0\,\% at $K=2$ with 320 block applications, within the
+spread over runs), and they stay equal at 40k steps (97.5 vs.\ 98.0\,\%). So the factor of 20 above holds against the
+random-order sampler of MDM. With the best decoder for both, the looped model matches the model without loops with
+half the parameters. We do not have an MDM run with the training time of D at 40k steps (about 57k steps).
+
+\begin{table}[t]
+\caption{\textbf{Outputs at $K=2$}, seed 0, \% of the held-out pairs. Success: the BFS target path, another path of
+the same length, or a longer valid path. Failure by the length of the output. Conf.: confidence order.}
+\label{tab:kinds}
+\centering\small\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{|l|r|r|r|r||r|r|r|}
+\hline
+ & \multicolumn{4}{c||}{Success} & \multicolumn{3}{c|}{Failure, length} \\
+Decoding & all & BFS & same & longer & same & shorter & longer \\
+\hline
+D, warm1-32 & 88.8 & 84.4 & 2.9 & 1.5 & 4.1 & 6.5 & 0.5 \\
+D, cold4r-32 & 86.5 & 80.5 & 2.5 & 3.5 & 5.2 & 7.9 & 0.4 \\
+D, cold4-32, re-n. & 93.3 & 86.8 & 2.9 & 3.6 & 1.3 & 5.2 & 0.1 \\
+\hline
+MDM, 32, conf. & 85.3 & 80.8 & 2.7 & 1.9 & 5.1 & 8.4 & 1.2 \\
+MDM, 32, re-n. & 94.1 & 87.3 & 3.2 & 3.6 & 1.6 & 4.1 & 0.1 \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Errors}
+
+Without detours, almost all failures are jumps: two consecutive cells of the output are not neighbors. No model
+moves through a wall, and every contiguous output with the right ends visits the subgoals in order (at most 0.2\,\%
+otherwise). Table~\ref{tab:kinds} splits the outputs at $K=2$. Most successes are the BFS path, 4 to 7\,\% are other
+valid paths. About half of the longer ones go into a dead end and back, which the metric of [11] allows.
+
+Without re-noising most failures have the wrong length. The length of the output is fixed by the PAD positions, and
+the decoders of D and MDM fix them early and never change them. So the share of outputs with the target length,
+89.6, 96.0 and 97.2\,\% for D with warm1-32 (87.3, 95.0 and 96.5\,\% for MDM with 64 steps), is almost an upper bound,
+and both reach it. More steps of these decoders do not go beyond it. Re-noising does: against cold4r-32, which differs
+only in re-noising, the gain of 6.8 points comes from the BFS path (+6.3). It repairs breaks in outputs of the right
+length (5.2 to 1.3\,\%) and a part of the too short outputs (7.9 to 5.2\,\%), while the longer valid paths stay at
+3.5\,\%. A decided token can change, and this is what the other decoders lack. About 5\,\% too short outputs remain.
+
+\begin{table}[t]
+\caption{\textbf{Fixed or random number of loops in training}, D without detours, success [\%] at $K = 2$ / 7 / 12,
+means over three runs. Fixed: always 4 loops.}
+\label{tab:loops}
+\centering\small\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{|l|r|c|c|}
+\hline
+Decoding & Bl. & fixed, 4 loops & random, 2--12 loops \\
+\hline
+one pass, 4 loops & 10 & 58.0 / 84.8 / 91.8 & 55.3 / 81.6 / 86.0 \\
+one pass, 64 loops & 130 & 59.8 / 86.7 / 92.4 & 66.4 / 91.0 / 95.2 \\
+warm1-8 & 32 & 78.8 / 92.4 / 96.0 & 77.9 / 92.8 / 95.9 \\
+warm1-32 & 128 & 87.4 / 94.6 / 97.4 & 87.5 / 95.8 / 97.2 \\
+cold4r-32 & 320 & 85.8 / 96.7 / 98.4 & 84.8 / 96.6 / 98.0 \\
+cold4-32, re-n. & 320 & 93.6 / 98.7 / 99.4 & 93.2 / 98.5 / 99.0 \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Random number of loops}
+
+D is trained with a random number of loops, as in [5]. Table~\ref{tab:loops} compares it with D trained with a fixed 4
+loops. With step-by-step decoding the two are equal, all differences are within the spread over runs. The random
+number of loops only helps when one pass runs more loops than in training (64 loops: +6.6, +4.3 and +2.8 points),
+which the step-by-step decoding does not need. With 4 fixed loops, more loops in one pass do not hurt either, because
+of the normalized state. For B the random number of loops makes the model stable over the number of loops, at the
+same best accuracy. So the random number of loops buys extrapolation in depth, not accuracy, and the training with a
+fixed number of loops is 11\,\% faster.
+
+\begin{table}[t]
+\caption{\textbf{With detours}, success [\%] on held-out pairs, 20k steps, means over three runs (B, canon.\ and
+insertion with 10 blocks: one run). Canon.: trained on the shortest path through the subgoals. Insertion: at most 16
+passes, 4.5 to 6.3 on average (45 to 63 block applications) depending on $K$. Paper:
+the numbers reported in [11] on their detours.}
+\label{tab:detours}
+\centering\small\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{|l|l|r|r|r|r|}
+\hline
+Model & Decoding & Bl. & $K=2$ & $K=7$ & $K=12$ \\
+\hline
+B & one pass, 4 loops & 10 & 0.1 & 0.3 & 0.9 \\
+D & one pass, 64 loops & 130 & 3.1 & 4.8 & 7.6 \\
+MDM & 32 steps & 320 & 69.4 & 38.0 & 29.7 \\
+MDM & 256 steps & 2560 & 77.7 & 41.4 & 33.5 \\
+D & cold4r-32 & 320 & 70.8 & 44.0 & 38.0 \\
+D & warm1-64 & 256 & 79.0 & 59.7 & 56.6 \\
+D & warm1-128 & 512 & 91.4 & 64.8 & 60.0 \\
+\hline
+MDM & 32 steps, re-n. & 320 & 84.1 & 50.4 & 41.8 \\
+MDM & 64 steps, re-n. & 640 & 88.6 & 52.9 & 44.4 \\
+D & cold4-32, re-n. & 320 & 84.1 & 53.6 & 48.2 \\
+D & cold4-64, re-n. & 640 & 87.9 & 57.1 & 50.9 \\
+\hline
+D, canon. & warm1-128 & 512 & 89.1 & 61.2 & 50.0 \\
+D, canon. & cold4-64, re-n. & 640 & 91.7 & 62.5 & 55.3 \\
+MDM, canon. & 256 steps & 2560 & 79.9 & 51.6 & 41.2 \\
+MDM, canon. & 64 steps, re-n. & 640 & 91.7 & 65.1 & 59.3 \\
+\hline
+Insertion & looped & 45--63 & \textbf{100.0} & \textbf{99.7} & \textbf{100.0} \\
+Insertion & 10 blocks & 45--63 & 100.0 & 99.3 & 100.0 \\
+\hline
+Paper & MDM & & 68.4 & 29.3 & 24.2 \\
+Paper & FlexMDM & & 92.3 & 90.4 & 90.0 \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Detours}
+
+Table~\ref{tab:detours} shows the task with detours. A single pass fails (B, D: at most 8\,\%). The input allows
+several paths, so the prediction at each position is a mixture of them, and its argmax is not a path. The step-by-step
+decisions choose one path. Our MDM shows the pattern of the MDM in [11]: good at $K=2$ and bad at $K=7$ and 12 (77.7,
+41.4 and 33.5\,\% against 68.4, 29.3 and 24.2\,\% there). So our reconstruction of the detours seems to make the task
+hard in the same way. D with warm1-128 is the best model, better than MDM at every $K$ in every run with a fifth of the
+block applications. At $K=2$ it is as good as FlexMDM (91.4 vs.\ 92.3\,\%), but at $K = 7$ and 12 far from it (64.8
+and 60.0 vs.\ about 90\,\%). Re-noising helps here as well (D: +13, +10 and +10 points at 320 block applications),
+but not enough.
+
+With detours a new failure appears: a contiguous path that skips a subgoal or visits subgoals out of order
+(Figure~\ref{fig:maze}b). It concerns 26 and 27\,\% of the pairs at $K = 7$ and 12 for D with cold4-64 and re-noising,
+and 27 and 30\,\% for MDM, and jumps another 17 to 25\,\%. On a canvas of fixed length the position of every subgoal
+depends on the lengths of all segments before it, which the model has to fix in advance. With more subgoals there are
+more such choices.
+
+\para{Canonical targets.} Training on the shortest path through the given subgoals removes the choice between
+several targets (Table~\ref{tab:detours}, one run each). MDM gains 13 and 9 points at $K = 7$ and 12 with 256 steps,
+and 12 and 18 points with re-noising, D with re-noising 6 and 12 points, while D with warm1-128 loses 3 and 9 points.
+All of them stay between 50 and 65\,\% at $K = 7$ and 12, and MDM with re-noising still skips subgoals in 18 and
+21\,\% of the pairs (26 and 34\,\% in the same run with the detour targets). So the several valid paths are only a
+part of the problem. A unique path through subgoals on detours is a chain of shortest segments, and its canvas still
+needs the position of every subgoal.
+
+\para{Insertion.} Generation by insertion does not need these positions. The looped insertion model reaches 100.0,
+99.7 and 100.0\,\% (at least 99.6\,\% in every run and at every $K$), above the 90\,\% reported for FlexMDM, with
+4.5 to 6.3 passes on average, fewer block applications than any decoder of D or MDM. Its generation sees only the
+subgoals and its own partial path. The outputs are almost always the shortest path through the subgoals: 80, 90 and
+94\,\% of the successes are exactly this path, and they are 2, 1 and 0\,\% longer on average. The evaluated target is
+a random one of up to 10 paths and longer (39 vs.\ 28 cells on average at $K=2$). The model with 10 blocks and no
+loops is as good (100.0, 99.3 and 100.0\,\%, one run), so here the flexible length matters and not the loop. The
+looped model does it with half the parameters. Without detours it is the best model as well (98.4, 99.9 and
+99.7\,\%, one run, Table~\ref{tab:main}).
+
+\begin{table}[t]
+\caption{\textbf{Larger mazes}, the first task: exact match [\%] by maze side, trained on side 11, one run each.
+Global: global attention, the best of all such models per column. Local: attention within radius 3, trained with 10
+loops. 25, pad.: the mazes of side 11 inside a grid of side 25.}
+\label{tab:size}
+\centering\small\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{|l|r|r|r|r|r|}
+\hline
+Attention, loops & 11 & 15 & 19 & 25 & 25, pad. \\
+\hline
+global, best & 100 & 16.8 & 1.4 & 0.0 & 11.3 \\
+local, 10 loops & 99.6 & 59.2 & 25.2 & 12.8 & 72.8 \\
+local, 64 loops & 99.6 & 85.4 & 53.6 & 31.2 & 75.0 \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{A first task: larger mazes}
+
+Before the benchmark of [11] we tested extrapolation in depth as in [6]: a new random maze (a spanning tree, so one path)
+is the input, one token per grid position, and the model marks the path between start and goal. A looped model is
+trained on mazes of side 11 and tested on sides 15, 19 and 25 with more loops (Table~\ref{tab:size}). Without a
+normalized state, more loops than in training make it worse (overthinking). With RMSNorm on the state, it stays at
+100\,\% on side 11 up to 64 loops, 16 times the loops of training. With global attention it does not solve larger
+mazes, and fails when the mazes of side 11 are placed in a larger grid of walls (``25, pad.''). With local attention, more loops solve
+larger mazes, up to 31\,\% on side 25 with 64 loops. A model without loops with local attention is missing, so it is
+not shown that the loops cause this.
+
+\section{Conclusions}
+
+A looped Transformer with 2 shared blocks, trained to predict a path in one pass, does not get better with more loops.
+Trained with the masking objective of a masked diffusion model and decoded step by step, its loops become denoising
+steps. Then it is as good as an MDM with 10 blocks and its random-order sampler with 20 times fewer block applications.
+With re-noising during decoding, which lets a decided token change, both reach 93 to 94\,\% at $K=2$ and 99\,\% at
+$K=12$ after 20k training steps, and 97.5 and 98\,\% at $K=2$ after 40k. At equal generation compute the looped model
+matches the model without loops with half the parameters, as for speech recognition [10]. It needs 1.4 times the
+training time per step. A random number of loops in training is not needed for this. When the input allows several
+paths, all models with a fixed-length canvas skip subgoals and stay far below the 90\,\% that FlexMDM reports at
+$K = 7$ and 12, also with a unique training target. Generation by insertion, from the subgoals and the middle of every
+gap first, solves this case with about 5 passes (99.7 to 100\,\%), for the looped model and for the model without
+loops. All results are from one maze, most of them from three runs per model.
+
+\section{References}
+\vspace{-6pt}
+{\small
+\renewcommand{\section}[2]{}
+\begin{thebibliography}{99}
+\setlength{\itemsep}{0pt}
+\bibitem{vaswani} Ashish Vaswani et al., ``Attention is all you need,'' in \emph{Proc. NeurIPS}, Long Beach, CA, USA,
+Dec. 2017.
+\bibitem{ut} Mostafa Dehghani, Stephan Gouws, Oriol Vinyals, Jakob Uszkoreit, and {\L}ukasz Kaiser, ``Universal
+Transformers,'' in \emph{Proc. ICLR}, 2019.
+\bibitem{giannou} Angeliki Giannou, Shashank Rajput, Jy-yong Sohn, Kangwook Lee, Jason D. Lee, and Dimitris
+Papailiopoulos, ``Looped Transformers as programmable computers,'' in \emph{Proc. ICML}, 2023.
+\bibitem{yang} Liu Yang, Kangwook Lee, Robert Nowak, and Dimitris Papailiopoulos, ``Looped Transformers are better at
+learning learning algorithms,'' in \emph{Proc. ICLR}, 2024.
+\bibitem{geiping} Jonas Geiping et al., ``Scaling up test-time compute with latent reasoning: A recurrent depth
+approach,'' arXiv:2502.05171, 2025.
+\bibitem{bansal} Arpit Bansal et al., ``End-to-end algorithm synthesis with recurrent networks: Logical extrapolation
+without overthinking,'' in \emph{Proc. NeurIPS}, 2022.
+\bibitem{d3pm} Jacob Austin, Daniel D. Johnson, Jonathan Ho, Daniel Tarlow, and Rianne van den Berg, ``Structured
+denoising diffusion models in discrete state-spaces,'' in \emph{Proc. NeurIPS}, 2021.
+\bibitem{mdlm} Subham Sekhar Sahoo et al., ``Simple and effective masked diffusion language models,'' in \emph{Proc.
+NeurIPS}, 2024.
+\bibitem{md4} Jiaxin Shi, Kehang Han, Zhe Wang, Arnaud Doucet, and Michalis K. Titsias, ``Simplified and generalized
+masked diffusion for discrete data,'' in \emph{Proc. NeurIPS}, 2024.
+\bibitem{asr} ``Looped Conformer encoders for speech recognition under a fixed training budget,'' status report,
+RWTH Aachen University, Dec. 2026.
+\bibitem{flexmdm} Jaeyeon Kim et al., ``Any-order flexible length masked diffusion,'' arXiv:2509.01025, 2025.
+\bibitem{xlm} xlm-core, maze task generation, \url{https://github.com/dhruvdcoder/xlm-core}, accessed Nov. 2026.
+\bibitem{vig} Zhang et al., ``Variational learning for insertion-based generation,'' arXiv:2606.02133, 2026.
+\bibitem{rope} Jianlin Su, Yu Lu, Shengfeng Pan, Ahmed Murtadha, Bo Wen, and Yunfeng Liu, ``RoFormer: Enhanced
+Transformer with rotary position embedding,'' arXiv:2104.09864, 2021.
+\bibitem{dit} William Peebles and Saining Xie, ``Scalable diffusion models with Transformers,'' in \emph{Proc. ICCV},
+2023.
+\bibitem{rmsnorm} Biao Zhang and Rico Sennrich, ``Root mean square layer normalization,'' in \emph{Proc. NeurIPS},
+2019.
+\bibitem{analogbits} Ting Chen, Ruixiang Zhang, and Geoffrey Hinton, ``Analog bits: Generating discrete data using
+diffusion models with self-conditioning,'' in \emph{Proc. ICLR}, 2023.
+\bibitem{remdm} Guanghan Wang, Yair Schiff, Subham Sekhar Sahoo, and Volodymyr Kuleshov, ``Remasking discrete
+diffusion models with inference-time scaling,'' arXiv:2503.00307, 2025.
+\bibitem{maskpredict} Marjan Ghazvininejad, Omer Levy, Yinhan Liu, and Luke Zettlemoyer, ``Mask-Predict: Parallel
+decoding of conditional masked language models,'' in \emph{Proc. EMNLP-IJCNLP}, Hong Kong, China, Nov. 2019.
+\bibitem{insertion} Mitchell Stern, William Chan, Jamie Kiros, and Jakob Uszkoreit, ``Insertion Transformer: Flexible
+sequence generation via insertion operations,'' in \emph{Proc. ICML}, 2019.
+\end{thebibliography}
+}
+
+\end{document}

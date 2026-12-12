@@ -1,7 +1,8 @@
 # Taha's part: status for Davyd (2026-12-12)
 
-Short version of `taha_flexmaze.md` (all runs, tables and details are there, the newest sections at the end), plus
-what is still running. The report PDF `taha_flexmaze_report.pdf` is from 2026-11-30 and outdated in places (see
+Short version of `taha_flexmaze.md` (all runs, tables and details are there, the newest sections at the end). All
+Kaggle runs are finished (the last one, notebook C, at 15:50). A report in the format of your status report:
+`taha_paper/main.pdf`. The report PDF `taha_flexmaze_report.pdf` is from 2026-11-30 and outdated in places (see
 "Corrections" below).
 
 ## In five points
@@ -15,9 +16,11 @@ what is still running. The report PDF `taha_flexmaze_report.pdf` is from 2026-11
    as non-looped with half the parameters.
 3. **A random number of loops in training does not add accuracy.** D with a fixed 4 loops is as good as D with random
    2-12 loops. Random loops only help when one pass runs more loops than trained (depth extrapolation).
-4. **The paper's hard setting (detours, several valid paths per pair) is not solved.** All fixed-length models (MDM,
-   D) skip subgoals at K=7/12. Re-noising adds about 10 points, but we are at about 50-65% where FlexMDM reports 90%.
-   The insertion model on Kaggle now tests whether a flexible length is the fix.
+4. **The paper's hard setting (detours, several valid paths per pair) needs a flexible length, and then it is
+   solved.** All fixed-length models (MDM, D) skip subgoals at K=7/12 and stay at 50-65%, where FlexMDM reports 90%;
+   re-noising adds about 10 points, a unique training target (canonical targets) a bit more, neither is enough. A
+   looped model that generates the path by insertion (from the subgoals, the middle cell of every gap per pass)
+   reaches 100 / 99.7 / 100% (3 seeds) with about 5 passes, almost always the shortest path through the subgoals.
 5. **Caveat on compute:** D needs 1.4x the training time per step of MDM, so "equal compute" above means equal compute
    at generation time, not in training.
 
@@ -67,6 +70,10 @@ different lengths per pair, any valid path counts), 20k steps, mean over seeds 0
 | MDM, confrn-64 | 640 | 88.6 | 52.9 | 44.4 |
 | D, cold4rn-64 | 640 | 87.9 | 57.1 | 50.9 |
 | D, warm1-128 | 512 | 91.4 | 64.8 | 60.0 |
+| D, canonical targets, cold4rn-64 (seed 0) | 640 | 91.7 | 62.5 | 55.3 |
+| MDM, canonical targets, confrn-64 (seed 0) | 640 | 91.7 | 65.1 | 59.3 |
+| **Insertion, looped (A + self-cond.)** | 45-63 | **100.0** | **99.7** | **100.0** |
+| Insertion, 10 blocks, no loop (seed 0) | about the same | 100.0 | 99.3 | 100.0 |
 | Paper: MDM | | 68.4 | 29.3 | 24.2 |
 | Paper: FlexMDM | | 92.3 | 90.4 | 90.0 |
 
@@ -76,31 +83,28 @@ different lengths per pair, any valid path counts), 20k steps, mean over seeds 0
   pick one path.
 - Errors with detours: jumps (the path breaks) and, new, contiguous paths that skip subgoals (26-30% at K=7/12 even
   with re-noising). Our explanation: on a fixed canvas the position of each subgoal depends on the lengths of all
-  segments before it, so the model must commit to the lengths in advance.
+  segments before it, so the model must commit to the lengths in advance. With a unique target (canonical targets,
+  one run each) the skipped subgoals drop only from 26 / 34% to 18 / 21% (MDM), so several valid paths are only a part
+  of the problem.
+- Insertion: the generation sees only the subgoals and its own partial path (checked in the code), and its outputs are
+  almost always the shortest path through the subgoals (80 / 90 / 94% exactly, mean 0-2% longer). Without detours it
+  is also the best model (98.4 / 99.9 / 99.7, one run). The loop does not matter here: the deep insertion model is as
+  good, with twice the parameters.
 
 Error analysis without detours: almost only jumps, never walls or wrong order. With step-by-step decoding the remaining
 errors are mostly paths of the wrong length (the length is fixed early by the PAD positions). Re-noising repairs both
 the breaks and part of the wrong lengths, because decided cells can change.
 
-## Running now: Kaggle notebook C (started 09:17, 2x T4)
+## Generation by insertion (notebook C, finished 2026-12-12 15:50)
 
-Expected to finish this evening (no new run starts after 8.5 h, Kaggle stops at 12 h, so the last runs of each queue
-may be skipped).
-
-| GPU | Runs, in this order |
-|---|---|
-| 0 | `flex-insert-loop-det-s0`, `flex-insert-deep-det-s0`, `flex-insert-loop-dd-s0`, `flex-insert-loop-det-s1` |
-| 1 | `flex-loopdiff-xy-reg-sc-rndk-det-canon-s0`, `flex-mdm-xy-reg-det-canon-s0`, analysis of the MDM run with re-noising, `flex-insert-loop-det-s2` |
-
-- **Insertion model** (`flexmaze/insert.py`, `--exp insert`), generation with flexible length as in the Insertion
-  Transformer (Stern et al. 2019): start from the subgoals; in every step the model predicts, for every gap between two
-  consecutive cells, the missing middle cell or "nothing", all gaps in parallel; stop when nothing is inserted (about
-  log2 of the path length steps). Looped (A + self-conditioning, fixed 4 loops) and a deep baseline (10 blocks as
-  MDM, no loop), with detours (`det`) and without (`dd`). Question: does a flexible length fix the skipped subgoals? Local check (seed 0, detours, only 1500
-  steps): 47 / 68 / 81%, already above the fixed-canvas models at K=7/12. Not a result yet.
-- **Canonical targets** (`--exp canon`): detour data, but the training target is the unique shortest path through the
-  subgoals. Diagnostic: if D and MDM do well with a unique target, the problem is several targets per input on a fixed
-  canvas, not the task.
+- **Insertion model** (`flexmaze/insert.py`, `--exp insert`), as in the Insertion Transformer (Stern et al. 2019):
+  start from the subgoals; in every pass the model predicts, for every gap between two consecutive cells, the middle
+  cell of the missing segment or "nothing", all gaps in parallel; stop when nothing is inserted (about log2 of the path
+  length passes, here 4.5-6.3 on average). Looped (A + self-conditioning, fixed 4 loops, 4.5M) and a deep baseline
+  (10 blocks as MDM, 8.8M), with detours (`det`, looped: seeds 0-2) and without (`dd`, seed 0).
+- **Canonical targets** (`--exp canon`, seed 0): detour data, but the training target is the unique shortest path
+  through the subgoals. Helps the fixed-canvas models only partly (see the detour table).
+- Training on a T4: looped insertion 96-98 min, deep 78 min (so insertion costs about as much as D per step).
 
 ## Problems, limitations, corrections
 
