@@ -10,6 +10,11 @@ path is a sequence.
 
 ## Summary (2026-11-29, updated 2026-11-30)
 
+State 2026-12-12 (re-noising, D with fixed loops, 40k steps with 3 seeds, a correction, what is running):
+`taha_flexmaze_README.md` and the last three sections. In short: the "as good as MDM with 20x fewer block
+applications" below holds against the paper's sampler; with re-noising for both, D and MDM are equal at equal block
+applications, D with half the parameters.
+
 Setup as the paper as far as it is described: one 41x41 maze, K = 2 / 7 / 12 subgoals, 15k start-goal pairs per K,
 5% held out, success rate. Not described in the paper, so ours differs: the paths (BFS shortest path; the paper's
 "controlled detours" only in the detour runs, in our reconstruction), the input encoding, the training budget. One
@@ -517,7 +522,7 @@ the target path:
   in its input.
 - The analysis samples other random orders for MDM than the evaluation at the end of training (8 steps: 75.4 / 89.4 /
   93.0 here, 76.3 / 90.4 / 93.6 there): about 1 point of sampling noise.
-- D was not analyzed yet (its runs were in the same session).
+- D: analyzed in the next session (`albert2`), see "Error analysis of D without detours" below.
 
 ### D at 40k steps, detours with seeds 1-2, error analysis of D (`--exp albert2`, Kaggle 2026-11-30)
 
@@ -609,3 +614,173 @@ in length):
 Without detours: D has the same error structure as B and MDM (almost only jumps, no walls, no skipped subgoals). B at
 40k with hard decisions: 0-2%, as at 20k. MDM at 40k with 64 steps: 91 / 98 / 99 success and 92 / 99 / 99% of the
 paths with the target length, so at K=2 the remaining errors are again mostly the length.
+
+### Error analysis of D without detours (seeds 0-2, 20k steps)
+
+From the `albert2` analysis files (`analysis/flex-loopdiff-xy-reg-sc-rndk-dd-s{0,1,2}.json`, Kaggle 2026-11-30), mean
+over seeds 0-2, % of the held-out pairs, K = 2 / 7 / 12. "wall", "order" and "empty" are 0 for all variants. Length:
+of the predicted path against the BFS target path. MDM for comparison from the table above (20k steps).
+
+| Model, decoding | success | jump | ends | same length | shorter | longer |
+|---|---|---|---|---|---|---|
+| D, 4 loops (one pass) | 55.3 / 81.6 / 86.0 | 41.5 / 14.8 / 9.2 | 3.2 / 3.6 / 4.8 | 82.2 / 92.0 / 92.0 | 10.4 / 4.3 / 4.7 | 7.4 / 3.7 / 3.3 |
+| D, 16 loops (one pass) | 65.6 / 91.1 / 95.2 | 32.3 / 7.4 / 3.6 | 2.1 / 1.5 / 1.2 | 88.0 / 96.4 / 97.4 | 6.8 / 2.2 / 1.6 | 5.2 / 1.4 / 1.0 |
+| D, warm1-8 | 77.9 / 92.8 / 95.9 | 20.3 / 5.6 / 3.1 | 1.8 / 1.5 / 1.0 | 88.0 / 95.3 / 97.0 | 7.9 / 3.3 / 1.9 | 4.1 / 1.3 / 1.1 |
+| D, warm1-32 | 87.5 / 95.8 / 97.2 | 11.1 / 3.3 / 2.0 | 1.4 / 0.8 / 0.8 | 89.6 / 96.0 / 97.2 | 6.5 / 2.3 / 1.6 | 3.9 / 1.7 / 1.2 |
+| D, warm1-128 | 89.0 / 96.2 / 97.4 | 9.4 / 3.0 / 2.0 | 1.6 / 0.7 / 0.5 | 89.0 / 95.0 / 96.9 | 5.7 / 2.0 / 1.2 | 5.2 / 3.0 / 1.9 |
+| D, cold4r-32 | 84.8 / 96.8 / 97.7 | 13.9 / 2.6 / 1.8 | 1.3 / 0.6 / 0.4 | 86.2 / 96.7 / 97.3 | 8.4 / 1.7 / 1.4 | 5.4 / 1.6 / 1.3 |
+| D, warm1r-32 (random positions) | 42.2 / 50.4 / 49.3 | 52.0 / 44.3 / 44.7 | 5.7 / 5.2 / 6.0 | 60.9 / 68.5 / 69.4 | 26.3 / 20.8 / 19.5 | 12.8 / 10.7 / 11.1 |
+| MDM, 64 steps | 86.2 / 94.8 / 96.7 | 12.7 / 4.2 / 2.7 | 1.1 / 1.0 / 0.6 | 87.3 / 95.0 / 96.5 | 6.7 / 3.0 / 2.0 | 6.0 / 2.0 / 1.5 |
+
+- Correction (2026-12-12): not every success is the BFS path. The maze has loops (`extra_door_frac=0.5`), and the
+  paper's metric counts any valid path through the subgoals in order. Breakdown of D warm1-32, seed 0, K=2 (local
+  diagnostic, the successes split by path, the failures by length): 88.8% success = 84.4 BFS path + 2.9 another path
+  of the target length + 1.5 a longer valid path (0.7 of them revisit cells); failures: 4.1 of the target length, 6.5
+  shorter, 0.5 longer. In the `dedup_val` runs `bfs_path` is 4-6 points below the success rate at K=2 (D warm1-32:
+  87.5 vs 82.6, MDM with 256 steps: 86.3 vs 79.6, seeds 0-2); the "at most 2 of 750" above is from the runs without
+  `dedup_val`.
+- So "same length" minus "success" is only a lower bound for the paths of the right length that still fail: 26.9 /
+  10.4 / 6.0 for D with 4 loops, 2.1 / 0.2 / 0.0 for warm1-32 (measured with seed 0 at K=2: 4.1).
+- More loops and hard decisions fix the breaks inside paths of the right length, but the length only a little (82.2
+  -> 89.6% right at K=2). With warm1-32 most failures at K=2 are paths of the wrong length (seed 0: 7.0 of 11.2), and
+  almost all at K=7/12 (96.0 vs 95.8, 97.2 vs 97.2).
+- Since longer valid paths are rare (1.5% at K=2), the share of paths with the target length is almost an upper bound
+  for the fixed-length models, and D with warm1 reaches it: 89-90 / 95-96 / 97 for D, 87 / 95 / 97 for MDM with 64
+  steps. More steps in the same decoding cannot go beyond it (warm1 saturates at 32-64 steps). This is the case for a
+  flexible length, by insertions and deletions as in FlexMDM and in Albert's proposal (2026-11-22): the length of our
+  canvas output is fixed by the PAD positions in one pass. Re-noising during decoding (next section) gets past the
+  bound without a flexible length.
+- D has the same error structure as MDM with 64 steps, with 2-16x fewer block applications (warm1-32): the hard
+  decisions in the loop do not add a new kind of error.
+- Random positions in the continuous loop (warm1r) break the paths and fix the length wrongly: 26% too short at K=2
+  (warm1: 6.5%). The positions decided first are not settled after one loop (see the order of the hard decisions above).
+- Not separable with these runs: whether D needs the random number of loops in training (D always has it, k in
+  2..12). The ablation with fixed 4 loops is in the next section: it does not.
+
+### Re-noising during decoding, D with fixed loops (notebook A, Kaggle 2026-12-12)
+
+New decoders (`model.generate(remask=..., pad_last=...)`, `model.remask_step`, `train.mdm_sample_confident`):
+
+- `rn`, Albert's suggestion (2026-11-23: "add noise again"): in every step the model predicts all positions (the
+  masked ones newly, the others keep their token), then a random subset is masked again. The number of positions kept
+  grows linearly with the step until all are kept at the last step. Decided tokens can therefore still change. D:
+  `cold4rn-<S>` (a new pass of 4 loops per step), MDM: `confrn-<S>`.
+- `mp`, Mask-Predict (Ghazvininejad et al. 2019): the same, but the least confident positions are masked again.
+- `pl`: PAD decided last (its confidence lowered by 2), against too early fixed lengths.
+
+Local tests (seed 0, 20k steps, success in % K = 2 / 7 / 12): `mp` changes little (D warm1mp-32 88 / 96 / 97 vs
+warm1-32 89 / 97 / 98; MDM confmp-32 88 / 97 / 97 vs conf-32 85 / 96 / 96). `pl` is worse (D warm1pl-32 69 / 89 / 92,
+MDM confpl-32 83 / 85 / 85). `rn` in the continuous loop fails (warm1rn-32 9 / 8 / 8: one loop between two steps does
+not settle the positions, as for warm1r), with a new pass per step it is the best (D cold4rn-32 94 / 99 / 99, MDM
+confrn-32 94 / 99 / 99). Why `pl` cannot help (D seed 0, warm1-32, the canvas after every step): the early steps
+decide mostly PAD, but behind the path (correct); the PADs that cut a path too short come late (steps 17-32).
+
+Notebook A (2x T4, 06:28-08:06): the analysis with the `rn` decoders of the existing D and MDM runs (seeds 0-2, with
+and without detours), and `flex-loopdiff-xy-reg-sc-dd-s{0,1,2}`: D with fixed 4 loops in training (`_D_FIXED`,
+otherwise as D; 64 min training per run, D with random loops 72 min, MDM 50 min).
+
+Without detours, seeds 0-2, mean (min-max), success in % on the held-out pairs (`rn` rows from the analysis; D has
+4.5M, MDM 8.8M parameters):
+
+| Model, decoding | Block applications | K=2 | K=7 | K=12 |
+|---|---|---|---|---|
+| MDM, 32 steps (random order) | 320 | 83.6 | 94.1 | 96.4 |
+| MDM, 256 steps | 2560 | 86.3 | 95.6 | 96.9 |
+| MDM, confrn-8 | 80 | 86.0 (84.3-87.6) | 95.0 (94.0-96.1) | 97.4 (96.9-97.6) |
+| MDM, confrn-16 | 160 | 91.0 (89.9-92.3) | 97.6 (97.1-98.0) | 98.1 (97.7-98.5) |
+| MDM, confrn-32 | 320 | 94.0 (93.5-94.8) | 97.8 (96.7-98.5) | 99.0 (98.8-99.2) |
+| D, warm1-32 | 128 | 87.5 | 95.8 | 97.2 |
+| D, cold4r-32 | 320 | 84.8 | 96.6 | 98.0 |
+| D, cold4rn-8 | 80 | 85.2 (84.7-85.6) | 96.4 (96.3-96.4) | 98.0 (97.3-98.4) |
+| D, cold4rn-16 | 160 | 90.8 (90.1-91.3) | 98.1 (97.7-98.7) | 98.9 (98.8-99.2) |
+| D, cold4rn-32 | 320 | 93.2 (92.7-93.6) | 98.5 (97.7-99.2) | 99.0 (98.7-99.5) |
+
+- Re-noising gets past the length bound of the previous section: with 32 steps +5.7 / +2.7 / +1.8 for D over warm1-32
+  and +10.4 / +3.7 / +2.6 for MDM over random order, in every seed and at every K. With 16 steps both are already
+  above every earlier decoder at 20k steps (MDM with 256 steps included).
+- At equal block applications D and MDM are equal (cold4rn-32 vs confrn-32: -0.8 / +0.7 / 0.0, within the seed
+  spread), D with half the parameters. The earlier "D with 20x fewer block applications than MDM" holds against the
+  paper's sampler (random order, no re-noising), not against MDM with the best decoder.
+- Where the gain comes from (seed 0, K=2, local diagnostic as in the correction above; cold4r-32 is the same decoding
+  without re-noising):
+
+| Model, decoding | success | = BFS path | + other path, target length | + longer valid path | failures: target length | shorter | longer |
+|---|---|---|---|---|---|---|---|
+| D, warm1-32 | 88.8 | 84.4 | 2.9 | 1.5 | 4.1 | 6.5 | 0.5 |
+| D, cold4r-32 | 86.5 | 80.5 | 2.5 | 3.5 | 5.2 | 7.9 | 0.4 |
+| D, cold4rn-32 | 93.3 | 86.8 | 2.9 | 3.6 | 1.3 | 5.2 | 0.1 |
+| MDM, conf-32 | 85.3 | 80.8 | 2.7 | 1.9 | 5.1 | 8.4 | 1.2 |
+| MDM, confrn-32 | 94.1 | 87.3 | 3.2 | 3.6 | 1.6 | 4.1 | 0.1 |
+
+- The gain is mostly the BFS path itself (+6.3 for D against cold4r-32), not longer paths (3.5 -> 3.6). Re-noising
+  repairs the breaks in paths of the right length (5.2 -> 1.3) and part of the wrong lengths (too short 7.9 -> 5.2).
+  So a token decided early can still change, which is what the commit-only decoders lack. About 5% too short paths
+  remain at K=2.
+- About half of the longer valid paths revisit cells (go into a dead end and back); the paper's metric allows it.
+
+D with fixed vs. random number of loops in training (seeds 0-2, mean (min-max)):
+
+| Decoding | Block applications | D, fixed 4 loops | D, random 2-12 loops |
+|---|---|---|---|
+| 4 loops, one pass | 10 | 58.0 / 84.8 / 91.8 | 55.3 / 81.6 / 86.0 |
+| 64 loops, one pass | 130 | 59.8 / 86.7 / 92.4 | 66.4 / 91.0 / 95.2 |
+| warm1-8 | 32 | 78.8 / 92.4 / 96.0 | 77.9 / 92.8 / 95.9 |
+| warm1-32 | 128 | 87.4 / 94.6 / 97.4 | 87.5 / 95.8 / 97.2 |
+| cold4r-32 | 320 | 85.8 / 96.7 / 98.4 | 84.8 / 96.6 / 98.0 |
+| cold4rn-32 | 320 | 93.6 (92.8-94.3) / 98.7 (98.4-98.9) / 99.4 (99.1-100.0) | 93.2 (92.7-93.6) / 98.5 (97.7-99.2) / 99.0 (98.7-99.5) |
+
+- With hard decisions the random number of loops does not matter (all differences within the seed spread). It only
+  helps when one pass runs more loops than trained (64 loops: +6.6 / +4.3 / +2.8), which the iterative decoding does
+  not need. With fixed 4 loops more loops in one pass do not hurt either (the state norm). Together with B
+  (`flex-loop-xy-reg-sc-rndk`: the same peak, more stable over the loops): the random number of loops buys depth
+  extrapolation, not accuracy. D with fixed loops trains 11% faster.
+
+Detours, seeds 0-2, mean (min-max), success in % (old rows from the `albert2` section):
+
+| Model, decoding | Block applications | K=2 | K=7 | K=12 |
+|---|---|---|---|---|
+| MDM, 256 steps | 2560 | 77.7 | 41.4 | 33.5 |
+| MDM, confrn-32 | 320 | 84.1 (83.2-84.8) | 50.4 (48.9-51.5) | 41.8 (38.9-45.2) |
+| MDM, confrn-64 | 640 | 88.6 (87.2-90.7) | 52.9 (52.5-53.3) | 44.4 (41.1-46.9) |
+| D, cold4r-32 | 320 | 70.8 | 44.0 | 38.0 |
+| D, cold4rn-32 | 320 | 84.1 (82.1-86.3) | 53.6 (51.2-55.7) | 48.2 (43.3-51.5) |
+| D, cold4rn-64 | 640 | 87.9 (86.0-90.1) | 57.1 (56.1-58.5) | 50.9 (43.3-55.7) |
+| D, warm1-128 | 512 | 91.4 | 64.8 | 60.0 |
+| Paper: MDM / FlexMDM | | 68.4 / 92.3 | 29.3 / 90.4 | 24.2 / 90.0 |
+
+- Re-noising helps with detours too: +13 / +10 / +10 for D at 320 block applications, and MDM with 64 `rn` steps beats
+  MDM with 256 steps by 11 / 12 / 11 points with a quarter of the block applications. D's best decoder stays warm1-128.
+- The skipped subgoals remain: "order" 26 / 27% at K=7/12 for D cold4rn-64, 27 / 30% for MDM confrn-64 (D warm1-128,
+  seed 0: 17 / 23%), jumps 17-25%. Re-noising does not solve the detours; this needs a flexible length (insertions,
+  notebook C).
+
+### 40k steps with seeds 1-2 (notebook B, Kaggle 2026-12-12)
+
+`flex-loopdiff-xy-reg-sc-rndk-dd-40k-s{1,2}` and `flex-mdm-xy-reg-dd-40k-s{1,2}` (seed 0 from the sessions of
+2026-11-30), with the `rn` decoders (the seed-0 runs and MDM from the analysis). 2x T4, about 5 h; training D 137-145
+min, MDM 95-102 min per run. Success in % on the held-out pairs, seeds 0-2, mean (min-max):
+
+| Model, decoding | Block applications | K=2 | K=7 | K=12 |
+|---|---|---|---|---|
+| MDM, 1 step | 10 | 72.7 (70.3-76.5) | 90.1 (89.3-91.1) | 94.1 (93.1-94.9) |
+| D, 4 loops, one pass | 10 | 77.9 (76.5-80.4) | 95.5 (94.4-96.5) | 97.2 (96.7-97.7) |
+| D, warm1-8 | 32 | 90.0 (87.3-92.8) | 98.0 (97.3-98.7) | 99.3 (98.8-99.6) |
+| MDM, 8 steps | 80 | 88.1 (86.7-91.1) | 96.8 (96.1-97.5) | 98.6 (98.1-98.9) |
+| D, cold4rn-8 | 80 | 93.6 (92.5-94.4) | 99.2 (98.8-99.5) | 99.6 (99.3-99.9) |
+| MDM, confrn-8 | 80 | 93.9 (93.1-95.5) | 98.7 (98.4-99.2) | 99.4 (99.1-99.6) |
+| D, warm1-32 | 128 | 94.9 (92.5-97.1) | 98.4 (97.1-99.5) | 99.6 (99.3-99.9) |
+| MDM, 32 steps | 320 | 93.0 (92.1-93.7) | 97.7 (96.8-98.5) | 99.1 (98.9-99.3) |
+| D, cold4r-32 | 320 | 93.2 (91.7-94.8) | 99.3 (98.7-99.7) | 99.6 (99.5-99.7) |
+| D, cold4rn-32 | 320 | 97.5 (97.3-97.6) | 99.8 (99.6-99.9) | 99.7 (99.6-100.0) |
+| MDM, confrn-32 | 320 | 98.0 (97.2-98.9) | 99.4 (99.3-99.6) | 99.7 (99.6-99.9) |
+| MDM, 256 steps | 2560 | 94.0 (93.3-95.2) | 98.6 (98.4-99.1) | 99.2 (99.1-99.5) |
+
+- The seed-0 picture of 40k holds with 3 seeds: against the paper's sampler D with warm1-32 is as good as MDM with
+  256 steps (+0.9 / -0.2 / +0.4) with 20x fewer block applications, and D in one pass beats MDM with 1 step (+5.2 /
+  +5.4 / +3.1).
+- With re-noising D and MDM are equal again (cold4rn-32 vs confrn-32: -0.5 / +0.4 / 0.0), as at 20k. Re-noising still
+  adds at 40k (K=2: D +2.6 over warm1-32, MDM +5.0 over 32 steps); 97.5-98% at K=2 is the best of the project.
+- 20k -> 40k: cold4rn-32 93.2 -> 97.5 (D), confrn-32 94.0 -> 98.0 (MDM) at K=2; K=7/12 are at 99-100 for both.
+- Training compute is not equal: D needs 1.4x the time per step of MDM (4.5M vs 8.8M parameters, but the shared
+  blocks run in a loop, plus the self-conditioning pass). In training time D at 40k (142 min) compares to MDM at about
+  57k steps, which was not run.
