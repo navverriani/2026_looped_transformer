@@ -36,7 +36,7 @@ from torch import nn
 import torch.nn.functional as F
 
 from ..maze.model import Block
-from .data import MASK, NUM_CELLS, NUM_OUT, SIDE, VOCAB
+from .data import MASK, NUM_CELLS, NUM_OUT, PAD, SIDE, VOCAB
 
 
 @dataclass
@@ -166,6 +166,7 @@ class LoopedSeqModel(nn.Module):
 
     @torch.no_grad()
     def generate(self, tokens: torch.Tensor, *, steps: int, loops_per_step: int, warm: bool, confidence: bool = True,
+                 remask: Optional[str] = None, pad_last: bool = False,
                  generator: Optional[torch.Generator] = None) -> torch.Tensor:
         """
         Looped generation with hard decisions: the canvas starts as MASK; every step runs ``loops_per_step`` loops
@@ -178,11 +179,16 @@ class LoopedSeqModel(nn.Module):
         :param warm: one continuous loop: the state and the self-conditioning feedback go on into the next step,
             only the injected input changes (Albert: "we keep operating on continuous vectors"); else every step is a
             new pass from the prelude output (as a step of masked diffusion, with the looped model as denoiser)
+        :param remask: decisions can be taken back (``remask_step``): "mp" (Mask-Predict: every step the least
+            confident of all positions are masked again), "rn" (random positions masked again, Albert's "add noise
+            again" with the schedule 1 -> 0); None: a fixed position stays fixed (``commit_step``)
+        :param pad_last: PAD is decided after all cells (``commit_step``, ``remask_step``)
         :return: canvas tokens [B, canvas_len]
         """
         n = self.canvas_len
         tokens = tokens.clone()
         tokens[:, -n:] = MASK
+        kept = torch.zeros(tokens.shape[0], n, device=tokens.device)  # remask: the confidence of each set token
         cos, sin = rope_1d(tokens.shape[1], self.cfg.dim // self.cfg.num_heads, self.cfg.rope_base, tokens.device)
         state, feedback = None, None
         for step in range(steps):
@@ -208,7 +214,11 @@ class LoopedSeqModel(nn.Module):
                     probs = self._head(self.final_norm(x[:, -n:])).softmax(-1)
                     feedback = probs @ self.feedback_table() if self.cfg.structured_emb else self.feedback(probs)
             state = x
-            canvas = commit_step(tokens[:, -n:], self._decode(x, cos, sin), steps - step, confidence, generator)
+            logits = self._decode(x, cos, sin)
+            if remask:
+                canvas, kept = remask_step(tokens[:, -n:], kept, logits, step, steps, remask, pad_last, generator)
+            else:
+                canvas = commit_step(tokens[:, -n:], logits, steps - step, confidence, generator, pad_last=pad_last)
             tokens = torch.cat([tokens[:, :-n], canvas], dim=1)
         return tokens[:, -n:]
 
@@ -224,7 +234,7 @@ class LoopedSeqModel(nn.Module):
 
 
 def commit_step(canvas: torch.Tensor, logits: torch.Tensor, steps_left: int, confidence: bool,
-                generator: Optional[torch.Generator] = None) -> torch.Tensor:
+                generator: Optional[torch.Generator] = None, pad_last: bool = False) -> torch.Tensor:
     """
     One step of the generation with hard decisions: of the still masked positions, ceil(masked / steps_left) get
     their argmax token (so that all are set after ``steps_left`` steps), the most confident ones (max probability),
@@ -232,6 +242,7 @@ def commit_step(canvas: torch.Tensor, logits: torch.Tensor, steps_left: int, con
 
     :param canvas: [B, n] canvas tokens, MASK = not set yet
     :param logits: [B, n, NUM_OUT]
+    :param pad_last: positions predicted as PAD only after all positions predicted as a cell
     :return: the new canvas [B, n]
     """
     masked = canvas == MASK
@@ -239,6 +250,46 @@ def commit_step(canvas: torch.Tensor, logits: torch.Tensor, steps_left: int, con
     conf, pred = logits.float().softmax(-1).max(-1)
     if not confidence:
         conf = torch.rand(conf.shape, generator=generator).to(conf.device)
-    conf = conf.masked_fill(~masked, -1.0)  # set positions last
+    if pad_last:
+        conf = torch.where(pred == PAD, conf - 2.0, conf)  # in [-2, -1): after the cells, before the set positions
+    conf = conf.masked_fill(~masked, -3.0)  # set positions last
     rank = conf.argsort(dim=1, descending=True).argsort(dim=1)
     return torch.where(masked & (rank < num[:, None]), pred, canvas)
+
+
+def remask_step(canvas: torch.Tensor, kept: torch.Tensor, logits: torch.Tensor, step: int, steps: int, mode: str,
+                pad_last: bool = False, generator: Optional[torch.Generator] = None) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    One step of the generation in which decisions can be taken back: the masked positions get their argmax token,
+    then of all positions ceil(n * (step + 1) / steps) stay set (the same schedule as ``commit_step``, all set after
+    the last step) and the others are masked again, so that they are predicted again with more context.
+
+    - "mp": Mask-Predict (Ghazvininejad et al. 2019): the most confident stay set. The confidence of a token is its
+      probability when it was predicted (the model is trained only on masked positions, so its output at set
+      positions says nothing).
+    - "rn": random positions stay set: Albert's "add noise again" (Slack 2026-11-23), the noise level falling
+      linearly from 1 to 0 over the steps.
+
+    :param canvas: [B, n] canvas tokens, MASK = not set
+    :param kept: [B, n] the confidence of the set tokens (any value at masked positions)
+    :param logits: [B, n, NUM_OUT]
+    :param step: 0-based index of this step
+    :param pad_last: PAD tokens stay set only after all cell tokens
+    :return: (the new canvas [B, n], the new ``kept``)
+    """
+    n = canvas.shape[1]
+    masked = canvas == MASK
+    conf, pred = logits.float().softmax(-1).max(-1)
+    tokens = torch.where(masked, pred, canvas)
+    kept = torch.where(masked, conf, kept)
+    if mode == "mp":
+        score = kept.clone()
+    elif mode == "rn":
+        score = torch.rand(kept.shape, generator=generator).to(kept.device)
+    else:
+        raise ValueError(f"unknown remask mode {mode!r}")
+    if pad_last:
+        score = torch.where(tokens == PAD, score - 2.0, score)
+    num = -(-n * (step + 1) // steps)  # ceil
+    rank = score.argsort(dim=1, descending=True).argsort(dim=1)
+    return torch.where(rank < num, tokens, torch.full_like(tokens, MASK)), kept

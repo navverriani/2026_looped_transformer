@@ -111,6 +111,32 @@ def test_dedup_val():
     assert all(len(v) == 150 for v in clean[3].values())  # the held-out sets are unchanged
 
 
+def test_loopdiff_2x2_pilot_configs():
+    from looped_transformer_2026.flexmaze.train import EXPERIMENTS, GROUPS
+
+    names = GROUPS["loopdiff-pilot"]
+    assert len(names) == 8
+    assert len(set(names)) == 8
+    for name in names:
+        model_cfg, cfg = EXPERIMENTS[name]
+        assert cfg.mode == "loopdiff"
+        assert cfg.steps == 10_000
+        assert cfg.dedup_val
+        assert model_cfg.self_cond
+    for seed in (0, 1):
+        _, fixed = EXPERIMENTS[f"flex-loopdiff-pilot-fixed-aux-s{seed}"]
+        _, fixed_noaux = EXPERIMENTS[f"flex-loopdiff-pilot-fixed-noaux-s{seed}"]
+        _, rnd = EXPERIMENTS[f"flex-loopdiff-pilot-rnd-aux-s{seed}"]
+        _, rnd_noaux = EXPERIMENTS[f"flex-loopdiff-pilot-rnd-noaux-s{seed}"]
+        assert (fixed.min_train_loops, fixed.max_train_loops) == (None, None)
+        assert fixed.aux_weight == 0.2
+        assert fixed_noaux.aux_weight == 0.0
+        assert rnd.aux_weight == 0.2
+        assert (rnd.min_train_loops, rnd.max_train_loops) == (2, 12)
+        assert rnd_noaux.aux_weight == 0.0
+        assert (rnd_noaux.min_train_loops, rnd_noaux.max_train_loops) == (2, 12)
+
+
 def test_mdm_eval_variants():
     from looped_transformer_2026.flexmaze.train import TrainConfig, evaluate
 
@@ -320,6 +346,48 @@ def test_mdm_confident_and_variants():
     assert eval_variants(TrainConfig(eval_loops=(1, 4), gen_eval=("warm1-4",))) == ["1", "4", "warm1-4"]
 
 
+def test_pad_last_and_remask():
+    from looped_transformer_2026.flexmaze.model import commit_step, remask_step
+    from looped_transformer_2026.flexmaze.train import gen_variant, mdm_conf_variant
+
+    def logits_of(entries):
+        lg = torch.full((1, 4, NUM_OUT), -10.0)
+        for pos, (tok, val) in enumerate(entries):
+            lg[0, pos, tok] = val
+        return lg
+
+    canvas = torch.full((1, 4), MASK)
+    # confidence order: pos 0 (PAD) > pos 1 > pos 3 (PAD) > pos 2; pad_last: the cells first
+    lg = logits_of([(PAD, 9.0), (1, 5.0), (2, 1.0), (PAD, 3.0)])
+    assert commit_step(canvas, lg, steps_left=2, confidence=True).tolist() == [[PAD, 1, MASK, MASK]]
+    assert commit_step(canvas, lg, steps_left=2, confidence=True, pad_last=True).tolist() == [[MASK, 1, 2, MASK]]
+    # Mask-Predict: a set token is masked again when newly predicted positions are more confident
+    c, kept = remask_step(canvas, torch.zeros(1, 4), logits_of([(PAD, 3.0), (1, 1.0), (2, 1.0), (PAD, 1.0)]), 0, 4,
+                          "mp")
+    assert c.tolist() == [[PAD, MASK, MASK, MASK]]
+    lg2 = logits_of([(5, 9.0), (1, 9.0), (2, 9.0), (PAD, 1.0)])  # the output at the set position 0 is not used
+    c, kept = remask_step(c, kept, lg2, 1, 4, "mp")
+    assert c.tolist() == [[MASK, 1, 2, MASK]]
+    c, kept = remask_step(c, kept, lg2, 3, 4, "mp")  # last step: all set
+    assert c.tolist() == [[5, 1, 2, PAD]]
+    c, _ = remask_step(canvas, torch.zeros(1, 4), lg, 0, 2, "rn", generator=torch.Generator().manual_seed(0))
+    assert (c != MASK).sum() == 2
+    # variant names
+    assert gen_variant("warm1mppl-32") == dict(warm=True, loops_per_step=1, confidence=True, steps=32, remask="mp",
+                                               pad_last=True)
+    assert gen_variant("cold4rn-8") == dict(warm=False, loops_per_step=4, confidence=True, steps=8, remask="rn")
+    assert mdm_conf_variant("conf-8") == dict(steps=8)
+    assert mdm_conf_variant("confmppl-16") == dict(steps=16, remask="mp", pad_last=True)
+    # whole generation: everything set at the end
+    torch.manual_seed(0)
+    model = _tiny_model()
+    inp = _all_mask_input()
+    for kw in [dict(remask="mp"), dict(remask="rn"), dict(pad_last=True), dict(remask="mp", pad_last=True)]:
+        out = model.generate(inp, steps=7, warm=True, loops_per_step=1, generator=torch.Generator().manual_seed(0),
+                             **kw)
+        assert not (out == MASK).any()
+
+
 def test_failure_kinds():
     from looped_transformer_2026.flexmaze.analyze import failure_kind
 
@@ -346,3 +414,93 @@ def test_next_runs_and_analysis_variants():
     assert gen_variant("warm1r-32") == dict(warm=True, loops_per_step=1, confidence=False, steps=32)
     for v in analyze.LOOPDIFF_VARIANTS + tuple(EXPERIMENTS["flex-loopdiff-xy-reg-sc-rndk-det-s1"][1].gen_eval):
         assert v.isdigit() or gen_variant(v)
+
+
+def test_through_subgoals():
+    from looped_transformer_2026.flexmaze.data import adjacency, detour_paths, through_subgoals
+    import random
+
+    g = get_maze()
+    adj, cache = adjacency(g), {}
+    for subgoals, path in make_examples(g, 7, 20, seed=3):
+        assert through_subgoals(g, subgoals, cache) == path  # on the shortest path: the same path
+    rng = random.Random(0)
+    for subgoals, path in make_examples(g, 2, 20, seed=4):
+        for p in detour_paths(adj, path, 3, rng, 128):
+            idx = sorted(rng.sample(range(1, len(p) - 1), 3))
+            sub = [p[0]] + [p[i] for i in idx] + [p[-1]]
+            canon = through_subgoals(g, sub, cache)
+            assert is_success(g, sub, canon) and len(canon) <= len(p)
+
+
+class _OracleInserter(torch.nn.Module):
+    """Inserts the middle missing cell of every gap of a known target path (``insert_generate`` needs logits)."""
+
+    def __init__(self, paths, canvas_len):
+        super().__init__()
+        self.paths, self.canvas_len = paths, canvas_len
+
+    def forward(self, x, num_loops=None):
+        n = self.canvas_len
+        logits = torch.full((len(x), n, NUM_OUT), -1.0)
+        for b, row in enumerate(x[:, -n:].tolist()):
+            path = self.paths[tuple(t for t in x[b, :MAX_SUBGOALS].tolist() if t != PAD)]
+            seq = [t for t in row if t != PAD]
+            pos = [path.index(t) for t in seq]
+            for j in range(len(seq) - 1):
+                a, z = pos[j], pos[j + 1]
+                logits[b, j, path[(a + z) // 2] if z - a >= 2 else PAD] = 1.0
+        return logits
+
+
+def test_insertion_data_and_generation():
+    from looped_transformer_2026.flexmaze.data import tok
+    from looped_transformer_2026.flexmaze.insert import (
+        ins_variant, insert_generate, insertion_batch, insertion_state, subgoal_indices,
+    )
+
+    g = get_maze()
+    examples = make_examples(g, 7, 6, seed=1) + make_examples(g, 2, 6, seed=2)
+    inp = np.stack([encode(s, p, 79)[0] for s, p in examples])
+    tgt = np.stack([encode(s, p, 79)[1] for s, p in examples])
+    sub_idx, lens = subgoal_indices(inp, tgt)
+    for (s, p), si, n in zip(examples, sub_idx, lens):
+        assert n == len(p) and [p[i] for i in si if i >= 0] == list(s)
+    rng = np.random.default_rng(0)
+    for i in range(len(examples)):
+        for _ in range(20):
+            kept = insertion_state(int(lens[i]), sub_idx[i], rng)
+            assert set(sub_idx[i][sub_idx[i] >= 0]) <= set(kept) and (np.diff(kept) > 0).all()
+    canvas, target, mask = insertion_batch(tgt, lens, sub_idx, np.arange(len(examples)), rng)
+    for b, (s, p) in enumerate(examples):
+        seq = [t for t in canvas[b] if t != PAD]
+        path = [tok(c) for c in p]
+        assert mask[b].sum() == len(seq) - 1 and not mask[b, len(seq) - 1 :].any()
+        for j in range(len(seq) - 1):
+            a, z = path.index(seq[j]), path.index(seq[j + 1])
+            assert target[b, j] == (path[(a + z) // 2] if z - a >= 2 else PAD)
+    # perfect insertions rebuild every target path, in about log2(longest gap) + 1 steps
+    oracle = _OracleInserter({tuple(tok(c) for c in s): [tok(c) for c in p] for s, p in examples}, 79)
+    out, used = insert_generate(oracle, torch.from_numpy(inp), steps=16, return_steps=True)
+    for b, (s, p) in enumerate(examples):
+        assert decode_path(out[b].tolist()) == list(p)
+        assert used[b] <= int(np.ceil(np.log2(len(p)))) + 1
+    assert ins_variant("ins-12") == dict(steps=12) and ins_variant("ins4-8") == dict(steps=8, num_loops=4)
+    # a real (untrained) model: runs, stops, stays within the canvas
+    torch.manual_seed(0)
+    out = insert_generate(_tiny_model(), torch.from_numpy(inp), steps=4)
+    assert out.shape == (len(examples), 79)
+
+
+def test_insert_and_canon_experiments():
+    from looped_transformer_2026.flexmaze.train import EXPERIMENTS, GROUPS, eval_variants
+
+    for name in GROUPS["insert"] + GROUPS["canon"]:
+        assert name in EXPERIMENTS
+    model_cfg, cfg = EXPERIMENTS["flex-insert-loop-det-s1"]
+    assert cfg.mode == "insert" and cfg.seed == 1 and cfg.paths_per_pair == 10 and cfg.dedup_val
+    assert model_cfg.self_cond and cfg.max_train_loops is None and eval_variants(cfg) == ["ins-8", "ins-12", "ins-16"]
+    model_cfg, cfg = EXPERIMENTS["flex-insert-deep-dd-s0"]
+    assert model_cfg.num_shared == 8 and model_cfg.num_loops == 1 and cfg.paths_per_pair == 1
+    _, cfg = EXPERIMENTS["flex-loopdiff-xy-reg-sc-rndk-det-canon-s0"]
+    assert cfg.canonical_targets and cfg.mode == "loopdiff" and cfg.paths_per_pair == 10

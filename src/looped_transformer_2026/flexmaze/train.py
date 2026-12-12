@@ -51,8 +51,10 @@ from .data import (
     is_success,
     make_example_groups,
     make_examples,
+    through_subgoals,
 )
-from .model import LoopedSeqModel, SeqModelConfig, commit_step
+from .insert import ins_variant, insert_generate, insertion_batch, subgoal_indices
+from .model import LoopedSeqModel, SeqModelConfig, commit_step, remask_step
 
 
 @dataclass
@@ -85,8 +87,13 @@ class TrainConfig:
     # instead of the most confident ones (e.g. "cold4r-8")
     gen_eval: Sequence[str] = ()
     # "looped"; "mdm"; "loopdiff": the looped model trained as masked diffusion (the canvas masked as in MDM,
-    # cross-entropy on the masked positions; Albert's looped Transformer with the forward process of a diffusion LM)
+    # cross-entropy on the masked positions; Albert's looped Transformer with the forward process of a diffusion LM);
+    # "insert": generation by insertion (``insert.py``), evaluated with the variants "ins-<S>" in ``gen_eval``
     mode: str = "looped"
+    # the training target of an example is the shortest way through its subgoals (``data.through_subgoals``), not its
+    # path: with detours the target is then unique again (a diagnostic, the held-out pairs are unchanged)
+    canonical_targets: bool = False
+    insert_middle_prob: float = 0.5  # insert: share of training states from perfect generation (``insertion_state``)
     mdm_t_min: float = 0.02
     mdm_steps: int = 256  # sampling steps, as in the paper
     eval_loops: Sequence[int] = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32)
@@ -127,6 +134,52 @@ EXPERIMENTS = {
     ),
 }
 GROUPS = {"improve": ["flex-loop-xy-reg", "flex-loop-xy-reg-sc", "flex-mdm-xy-reg"]}
+
+# Small 2x2 pilot for the masked-training D variant:
+# random loops 2..12 vs. fixed 4 loops, and intermediate self-conditioning loss 0.2 vs. 0.0.
+for _seed in (0, 1):
+    EXPERIMENTS[f"flex-loopdiff-pilot-rnd-aux-s{_seed}"] = (
+        SeqModelConfig(**_xy_reg, self_cond=True),
+        TrainConfig(
+            **_reg, mode="loopdiff", aux_weight=0.2, min_train_loops=2, max_train_loops=12, num_backprop=4,
+            steps=10_000, seed=_seed, dedup_val=True,
+            eval_loops=(1, 2, 3, 4, 6, 8, 12, 16, 32, 64), gen_eval=_GEN_EVAL,
+        ),
+    )
+    EXPERIMENTS[f"flex-loopdiff-pilot-fixed-aux-s{_seed}"] = (
+        SeqModelConfig(**_xy_reg, self_cond=True),
+        TrainConfig(
+            **_reg, mode="loopdiff", aux_weight=0.2, num_backprop=4, steps=10_000, seed=_seed,
+            dedup_val=True,
+            eval_loops=(1, 2, 3, 4, 6, 8, 12, 16, 32, 64), gen_eval=_GEN_EVAL,
+        ),
+    )
+    EXPERIMENTS[f"flex-loopdiff-pilot-rnd-noaux-s{_seed}"] = (
+        SeqModelConfig(**_xy_reg, self_cond=True),
+        TrainConfig(
+            **_reg, mode="loopdiff", aux_weight=0.0, min_train_loops=2, max_train_loops=12, num_backprop=4,
+            steps=10_000, seed=_seed,
+            dedup_val=True,
+            eval_loops=(1, 2, 3, 4, 6, 8, 12, 16, 32, 64), gen_eval=_GEN_EVAL,
+        ),
+    )
+    EXPERIMENTS[f"flex-loopdiff-pilot-fixed-noaux-s{_seed}"] = (
+        SeqModelConfig(**_xy_reg, self_cond=True),
+        TrainConfig(
+            **_reg, mode="loopdiff", aux_weight=0.0, num_backprop=4, steps=10_000, seed=_seed,
+            dedup_val=True,
+            eval_loops=(1, 2, 3, 4, 6, 8, 12, 16, 32, 64), gen_eval=_GEN_EVAL,
+        ),
+    )
+GROUPS["loopdiff-pilot"] = [
+    f"flex-loopdiff-pilot-rnd-aux-s{_seed}" for _seed in (0, 1)
+] + [
+    f"flex-loopdiff-pilot-fixed-aux-s{_seed}" for _seed in (0, 1)
+] + [
+    f"flex-loopdiff-pilot-rnd-noaux-s{_seed}" for _seed in (0, 1)
+] + [
+    f"flex-loopdiff-pilot-fixed-noaux-s{_seed}" for _seed in (0, 1)
+]
 
 # Repetitions with clean held-out pairs: A (no self-conditioning), the looped model with self-conditioning and random
 # loops, and MDM (evaluated over the number of sampling steps), 3 seeds each ("final", ordered by seed), and the
@@ -172,6 +225,50 @@ for _seed in (1, 2):
     EXPERIMENTS[f"flex-mdm-xy-reg-det-s{_seed}"] = _clean("flex-mdm-xy-reg", seed=_seed, **_DETOURS)
 GROUPS["albert2"] = [f"{_D}-dd-40k"] + [f"{b}-det-s{s}" for s in (1, 2) for b in (_D, "flex-mdm-xy-reg")]
 
+# After the decoding tests of 2026-12-12 (Albert's re-noising, ``remask="rn"``, helps D and MDM): D with a fixed
+# number of 4 loops in training (a training step costs about as much as MDM's: does D need the random loops?), and
+# 40k steps for seeds 1-2 of D and MDM (seed 0: "long"). Evaluated also with re-noising at the cost of an MDM step
+# (cold4rn: 10 block applications per step); MDM's re-noising variants ("confrn-<S>") by ``analyze``.
+_RN_EVAL = ("warm1-8", "warm1-32", "warm1-64", "cold4r-32", "cold4rn-8", "cold4rn-16", "cold4rn-32")
+_D_FIXED = "flex-loopdiff-xy-reg-sc"
+EXPERIMENTS[_D_FIXED] = (
+    SeqModelConfig(**_xy_reg, self_cond=True),
+    TrainConfig(**_reg, mode="loopdiff", aux_weight=0.2, num_backprop=4, eval_loops=(1, 2, 3, 4, 6, 8, 16, 64),
+                gen_eval=_RN_EVAL),
+)
+for _seed in range(3):
+    EXPERIMENTS[f"{_D_FIXED}-dd-s{_seed}"] = _clean(_D_FIXED, seed=_seed)
+for _seed in (1, 2):
+    EXPERIMENTS[f"{_D}-dd-40k-s{_seed}"] = _clean(_D, steps=40_000, seed=_seed, gen_eval=_GEN_EVAL_2 + _RN_EVAL[4:])
+    EXPERIMENTS[f"flex-mdm-xy-reg-dd-40k-s{_seed}"] = _clean("flex-mdm-xy-reg", steps=40_000, seed=_seed)
+GROUPS["fixed"] = [f"{_D_FIXED}-dd-s{s}" for s in range(3)]
+GROUPS["long2"] = [f"{b}-dd-40k-s{s}" for s in (1, 2) for b in (_D, "flex-mdm-xy-reg")]
+
+# The detours (2026-12-12). (1) Diagnostic: the training target is the shortest way through the subgoals, so unique
+# again; if the detour failures (jumps, skipped subgoals) disappear, they come from the several valid paths per
+# input. (3) Generation by insertion (``insert.py``), no fixed canvas positions: the looped model (B's loop, fixed 4
+# loops, 10 block applications per step) and the same compute without looping (10 distinct blocks, as MDM).
+_INS_EVAL = ("ins-8", "ins-12", "ins-16")
+EXPERIMENTS["flex-insert-loop"] = (
+    SeqModelConfig(**_xy_reg, self_cond=True),
+    TrainConfig(**_reg, mode="insert", aux_weight=0.2, num_backprop=4, gen_eval=_INS_EVAL),
+)
+EXPERIMENTS["flex-insert-deep"] = (
+    SeqModelConfig(**_xy_reg, num_shared=8, num_loops=1, injection=False, state_norm=False),
+    TrainConfig(**_reg, mode="insert", gen_eval=_INS_EVAL),
+)
+for _seed in range(3):
+    for _base in ("flex-insert-loop", "flex-insert-deep"):
+        EXPERIMENTS[f"{_base}-dd-s{_seed}"] = _clean(_base, seed=_seed)
+        EXPERIMENTS[f"{_base}-det-s{_seed}"] = _clean(_base, seed=_seed, **_DETOURS)
+    EXPERIMENTS[f"{_D}-det-canon-s{_seed}"] = _clean(
+        _D, seed=_seed, canonical_targets=True, **_DETOURS,
+        gen_eval=("warm1-32", "warm1-64", "warm1-128", "cold4r-32", "cold4rn-32", "cold4rn-64"))
+    EXPERIMENTS[f"flex-mdm-xy-reg-det-canon-s{_seed}"] = _clean("flex-mdm-xy-reg", seed=_seed, canonical_targets=True,
+                                                                **_DETOURS)
+GROUPS["insert"] = [f"flex-insert-{m}-{d}-s0" for d in ("det", "dd") for m in ("loop", "deep")]
+GROUPS["canon"] = [f"{_D}-det-canon-s0", "flex-mdm-xy-reg-det-canon-s0"]
+
 
 def default_device() -> str:
     if torch.cuda.is_available():
@@ -212,10 +309,13 @@ def build_data(cfg: TrainConfig):
         train[k], val[k] = examples[:-num_val], examples[-num_val:]
     held_out = {start_goal(s) for k in KS for s, _ in val[k]} if cfg.dedup_val else set()
     train_inp, train_tgt = [], []
+    bfs_cache = {}
     for k in KS:
         for subgoals, path in train[k]:
             if start_goal(subgoals) in held_out:
                 continue
+            if cfg.canonical_targets:
+                path = through_subgoals(grid, subgoals, bfs_cache)
             i, t = encode(subgoals, path, canvas_len)
             train_inp.append(i)
             train_tgt.append(t)
@@ -294,19 +394,43 @@ def mdm_sample(model, inp: torch.Tensor, canvas_len: int, steps: int, greedy: bo
 
 
 @torch.no_grad()
-def mdm_sample_confident(model, inp: torch.Tensor, canvas_len: int, steps: int) -> torch.Tensor:
+def mdm_sample_confident(model, inp: torch.Tensor, canvas_len: int, steps: int, remask: Optional[str] = None,
+                         pad_last: bool = False, generator: Optional[torch.Generator] = None) -> torch.Tensor:
     """
     MDM with argmax in confidence order: in every step, the most confident masked positions get their argmax token,
-    the same number per step (``model.commit_step``, as the looped generation with hard decisions).
+    the same number per step (``model.commit_step``, as the looped generation with hard decisions). ``remask`` and
+    ``pad_last`` as in ``model.generate``.
 
     :return: canvas tokens [B, canvas_len]
     """
     x = inp.clone()
     x[:, -canvas_len:] = MASK
+    kept = torch.zeros(x.shape[0], canvas_len, device=x.device)
     for i in range(steps):
-        canvas = commit_step(x[:, -canvas_len:], model(x), steps - i, confidence=True)
+        if remask:
+            canvas, kept = remask_step(x[:, -canvas_len:], kept, model(x), i, steps, remask, pad_last, generator)
+        else:
+            canvas = commit_step(x[:, -canvas_len:], model(x), steps - i, confidence=True, pad_last=pad_last)
         x = torch.cat([x[:, :-canvas_len], canvas], dim=1)
     return x[:, -canvas_len:]
+
+
+def _decide_opts(flags: str) -> dict:
+    """The options ``remask`` and ``pad_last`` from the flags of a variant name: "mp", "rn", "pl" (e.g. "mppl")."""
+    opts = {}
+    for f in re.findall(r"mp|rn|pl", flags):
+        if f == "pl":
+            opts["pad_last"] = True
+        else:
+            opts["remask"] = f
+    return opts
+
+
+def mdm_conf_variant(variant: str) -> dict:
+    """The options of ``mdm_sample_confident`` for a variant "conf<flags>-<S>", e.g. "conf-8", "confmppl-32"."""
+    m = re.fullmatch(r"conf((?:mp|rn|pl)*)-(\d+)", variant)
+    assert m, f"unknown MDM confidence variant {variant!r}"
+    return dict(steps=int(m.group(2)), **_decide_opts(m.group(1)))
 
 
 def _mdm_variant(variant: str, cfg: TrainConfig) -> tuple:
@@ -317,17 +441,23 @@ def _mdm_variant(variant: str, cfg: TrainConfig) -> tuple:
 
 
 def gen_variant(variant: str) -> dict:
-    """The options of ``model.generate`` for a variant of ``TrainConfig.gen_eval``, e.g. "cold4-8", "warm1r-16"."""
-    m = re.fullmatch(r"(cold|warm)(\d+)(r?)-(\d+)", variant)
+    """
+    The options of ``model.generate`` for a variant of ``TrainConfig.gen_eval``, e.g. "cold4-8", "warm1r-16". Flags
+    after the number of loops: "r" random positions; "mp" / "rn" decisions taken back (``remask``), "pl" PAD last
+    (``pad_last``), e.g. "warm1mp-32", "warm1mppl-32".
+    """
+    m = re.fullmatch(r"(cold|warm)(\d+)(r?)((?:mp|rn|pl)*)-(\d+)", variant)
     assert m, f"unknown generation variant {variant!r}"
     return dict(warm=m.group(1) == "warm", loops_per_step=int(m.group(2)), confidence=not m.group(3),
-                steps=int(m.group(4)))
+                steps=int(m.group(5)), **_decide_opts(m.group(4)))
 
 
 def eval_variants(cfg: TrainConfig) -> List[str]:
     if cfg.mode == "mdm":
         variants = [f"argmax-{n}" for n in cfg.mdm_eval_steps] or ["sample", "argmax"]
         return variants + [f"conf-{n}" for n in cfg.mdm_conf_steps]
+    if cfg.mode == "insert":
+        return list(cfg.gen_eval)
     return [str(k) for k in cfg.eval_loops] + list(cfg.gen_eval)
 
 
@@ -350,10 +480,14 @@ def predict(model, examples, canvas_len: int, cfg: TrainConfig, device: str,
         preds = {}
         if cfg.mode == "mdm":
             for v in variants:
-                if v.startswith("conf-"):
-                    preds[v] = mdm_sample_confident(model, inp, canvas_len, int(v.split("-")[1]))
+                if v.startswith("conf"):
+                    preds[v] = mdm_sample_confident(model, inp, canvas_len, **mdm_conf_variant(v),
+                                                    generator=generator)
                 else:
                     preds[v] = mdm_sample(model, inp, canvas_len, *_mdm_variant(v, cfg), generator)
+        elif cfg.mode == "insert":
+            for v in variants:
+                preds[v] = insert_generate(model, inp, **ins_variant(v))
         else:
             loops = [int(v) for v in variants if v.isdigit()]
             if loops:
@@ -389,6 +523,9 @@ def run(name: str, model_cfg: SeqModelConfig, cfg: TrainConfig, *, device: str, 
     t0 = time.time()
     grid, canvas_len, (inp, tgt), val = build_data(cfg)
     print(f"[{name}] {len(inp)} training examples, canvas {canvas_len}, data {time.time() - t0:.0f}s", flush=True)
+    if cfg.mode == "insert":  # the partial paths are made on the CPU
+        tgt_np, (sub_idx, lens) = tgt, subgoal_indices(inp, tgt)
+        ins_rng = np.random.default_rng(cfg.seed + 2)
     inp, tgt = torch.from_numpy(inp).to(device), torch.from_numpy(tgt).to(device)
 
     model = LoopedSeqModel(model_cfg, canvas_len).to(device)
@@ -401,9 +538,21 @@ def run(name: str, model_cfg: SeqModelConfig, cfg: TrainConfig, *, device: str, 
     for step in range(cfg.steps):
         for group in opt.param_groups:
             group["lr"] = lr_at(step, cfg)
-        idx = torch.from_numpy(rng.integers(0, len(inp), cfg.batch_size)).to(device)
+        rows = rng.integers(0, len(inp), cfg.batch_size)
+        idx = torch.from_numpy(rows).to(device)
         x, y = inp[idx], tgt[idx]
-        if cfg.mode == "mdm":
+        if cfg.mode == "insert":
+            canvas, target, gaps = insertion_batch(tgt_np, lens, sub_idx, rows, ins_rng, cfg.insert_middle_prob)
+            x[:, -canvas_len:] = torch.from_numpy(canvas).to(device)
+            y, mask = torch.from_numpy(target).to(device), torch.from_numpy(gaps).to(device)
+            k = int(loop_rng.integers(cfg.min_train_loops, cfg.max_train_loops + 1)) if cfg.max_train_loops else None
+            logits, intermediate = model(x, num_loops=k, num_backprop=cfg.num_backprop, return_intermediate=True)
+            loss = F.cross_entropy(logits[mask], y[mask])
+            if cfg.aux_weight and intermediate:
+                aux = sum(F.cross_entropy(lg[mask], y[mask]) for lg in intermediate)
+                loss = loss + cfg.aux_weight * aux / len(intermediate)
+            acc_on = mask
+        elif cfg.mode == "mdm":
             t = cfg.mdm_t_min + (1 - cfg.mdm_t_min) * torch.rand(len(idx), device=device)
             x, mask = mdm_mask(x, y, t)
             logits = model(x)

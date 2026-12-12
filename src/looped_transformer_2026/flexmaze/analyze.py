@@ -32,7 +32,7 @@ MDM_VARIANTS = ("argmax-1", "argmax-8", "argmax-64", "conf-1", "conf-2", "conf-4
 # D: one pass, a new pass per step in confidence vs. random order, the continuous loop in both orders
 LOOPDIFF_VARIANTS = ("4", "16", "64", "cold4-8", "cold4r-8", "cold4r-32", "warm1-8", "warm1-32", "warm1-64",
                      "warm1-128", "warm1r-8", "warm1r-32", "warm1r-64", "warm1r-128")
-DEFAULT_VARIANTS = {"mdm": MDM_VARIANTS, "loopdiff": LOOPDIFF_VARIANTS}
+DEFAULT_VARIANTS = {"mdm": MDM_VARIANTS, "loopdiff": LOOPDIFF_VARIANTS, "insert": ("ins-8", "ins-12", "ins-16")}
 
 
 def failure_kind(grid, subgoals: Sequence, path: Sequence) -> str:

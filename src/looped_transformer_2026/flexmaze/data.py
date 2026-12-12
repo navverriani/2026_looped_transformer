@@ -130,6 +130,26 @@ def shortest_path(grid: np.ndarray, start: Cell, goal: Cell) -> List[Cell]:
     return path[::-1]
 
 
+def through_subgoals(grid: np.ndarray, subgoals: Sequence[Cell], cache: Dict[Cell, Dict[Cell, Cell]]) -> List[Cell]:
+    """
+    The shortest way through the subgoals in order: the BFS shortest paths (fixed neighbor order) from each subgoal
+    to the next, joined. Unique for given subgoals, and never longer than any path that visits them in order.
+
+    :param cache: BFS trees by start cell, filled as needed
+    """
+    path = [tuple(subgoals[0])]
+    for a, b in zip(subgoals, subgoals[1:]):
+        a, b = tuple(a), tuple(b)
+        if a not in cache:
+            cache[a] = bfs(grid, a)
+        segment, pos = [], b
+        while pos is not None:
+            segment.append(pos)
+            pos = cache[a][pos]
+        path += segment[::-1][1:]
+    return path
+
+
 def valid_cells(grid: np.ndarray) -> List[Cell]:
     return [(int(r), int(c)) for r, c in zip(*np.nonzero(grid == 0))]
 
