@@ -1,0 +1,336 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usetheme{metropolis}
+\metroset{block=fill, numbering=fraction, progressbar=none}
+\usepackage{amsmath,amssymb,graphicx}
+\usepackage{multirow,makecell,array,adjustbox}
+\usepackage{pifont}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc}
+\input{figures/style}
+
+% numbers of the text from the table data (scripts/values.py): \val{<model>}{<column>}
+\input{values}
+\newcommand{\base}[1]{\val{Conformer (baseline)}{#1}}
+\newcommand{\rel}[1]{\val{Conformer, relative pos.}{#1}}
+\newcommand{\full}[1]{\val{Conformer, full RoPE}{#1}}
+\newcommand{\lp}[1]{\val{Loop}{#1}}
+\newcommand{\two}[1]{\val{Two loops}{#1}}
+\newcommand{\ctcp}[1]{\val{Loop, CTC after every pass}{#1}}
+\newcommand{\scond}[1]{\val{+ self-conditioning}{#1}}
+\newcommand{\inj}[1]{\val{+ prelude injection}{#1}}
+\newcommand{\emb}[1]{\val{+ pass embedding}{#1}}
+\newcommand{\best}[1]{\val{best loop}{#1}}
+\newcommand{\tpp}[1]{\val{Transformer++, 30 blocks}{#1}}
+\newcommand{\tppb}[1]{\val{Transformer++}{#1}}
+\newcommand{\lptwo}[1]{\val{Loop, two passes}{#1}}
+\newcommand{\twoc}[1]{\val{Two loops, CTC every pass}{#1}}
+\newcommand{\twoe}[1]{\val{+ pass emb., two loops}{#1}}
+\newcommand{\twos}[1]{\val{+ self-cond., two loops}{#1}}
+\newcommand{\twoi}[1]{\val{+ prelude inj., two loops}{#1}}
+\newcommand{\twotwo}[1]{\val{Two loops, two passes}{#1}}
+\newcommand{\nol}[1]{\val{No loop, 8 CTC losses}{#1}}
+\newcommand{\nols}[1]{\val{+ self-cond., no loop}{#1}}
+\newcommand{\tppw}[1]{\val{Transformer++, dim. 1408}{#1}}
+\newcommand{\var}[2]{\val{variant #1}{#2}}
+\newcommand{\loq}[2]{\val{loq #1}{#2}}
+
+\newcommand{\cmark}{\ding{51}}%
+\newcommand{\xmark}{\ding{55}}%
+\setbeamercolor{frametitle}{bg=white, fg=ink}
+\setbeamercolor{background canvas}{bg=white}
+\setbeamercolor{normal text}{fg=ink}
+\setbeamerfont{frametitle}{series=\bfseries, size=\large}
+\setlength{\tabcolsep}{4pt}
+
+% a table of tables/ without its float and caption, scaled to the given width
+\newenvironment{table*}[1][]{}{}
+\newcommand{\slidetable}[2][\textwidth]{{%
+  \renewenvironment{table}[1][]{}{}%
+  \renewcommand{\caption}[1]{}%
+  \renewcommand{\label}[1]{}%
+  \renewcommand{\centering}{}%
+  \resizebox{#1}{!}{\input{tables/#2}}}}
+
+\title{Looped Conformer Encoders for Speech Recognition}
+\subtitle{under a fixed training budget: status report}
+\author{}
+\institute{Machine Learning and Human Language Technology Group, RWTH Aachen University}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{Question}
+  \begin{itemize}
+    \item A looped encoder applies the same blocks several times
+    \begin{itemize}
+      \item more compute per sequence
+      \item the same number of parameters
+    \end{itemize}
+    \item With a fixed training time on one GPU:\\
+      more passes over the same blocks, or more epochs?
+    \item Speech recognition gives a signal between passes
+    \begin{itemize}
+      \item every pass can end with a CTC prediction
+      \item the next pass can refine it (self-conditioned CTC)
+    \end{itemize}
+    \item Setting
+    \begin{itemize}
+      \item LibriSpeech 960\,h, CTC+AED, Conformer encoder with 16 blocks
+      \item every model: 25\,h on one H100
+      \item 25 trainings, all done, and the same 25 again on Loquacious
+    \end{itemize}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Encoders: the same 16 blocks, run more often}
+  \centering
+  \resizebox{0.9\textwidth}{!}{\input{figures/encoders}}
+  \vspace{0.2em}
+  \small
+  \begin{itemize}
+    \item Positions are counted in block applications: one run of one block
+    \item Loops share one CTC output layer over all positions, the baseline has one per position
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Between passes: what the next pass gets}
+  \begin{columns}[c]
+    \begin{column}{0.56\textwidth}
+      \resizebox{\textwidth}{!}{\input{figures/passes}}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \item \textbf{Self-conditioning}\\
+          the CTC prediction, projected and added,
+          after 4, 12, 20 and 28 block applications
+        \item \textbf{Prelude injection}\\
+          the prelude output again before passes 2 and 3,
+          learned scale $\alpha$ (0.5 at the start),
+          pass 1 starts from it anyway
+        \item \textbf{Pass embedding}\\
+          one learned vector per pass, zero at the start,
+          like diffusion time conditioning, but only at the loop input
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \vspace{-0.6em}
+  \[
+    h_{p-1}
+    + \underbrace{W \operatorname{softmax}(C \, h_{p-1})}_{\text{self-conditioning}}
+    + \underbrace{[p \geq 2] \; \alpha \, h_0}_{\text{prelude injection}}
+    + \underbrace{e_p}_{\text{pass embedding}}
+  \]
+\end{frame}
+
+\begin{frame}{Experiments: one change per arrow}
+  \centering
+  \resizebox{0.9\textwidth}{!}{\input{figures/experiments}}
+  \footnotesize
+  \begin{itemize}
+    \item A chain adds one change per box, the bottom row varies the two loops with all additions
+    \item Loop vs.\ baseline: also other CTC positions and one shared CTC output layer
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Setup}
+  \begin{columns}[t]
+    \begin{column}{0.48\textwidth}
+      \textbf{Model and training}
+      \begin{itemize}
+        \item LibriSpeech 960\,h, 10k SentencePiece labels
+        \item Conformer encoder, dim.\ 1024, 6x downsampling
+        \item Transformer decoder with 6 layers
+        \item Muon, speed perturbation, SpecAugment, no dropout
+        \item packed tensors and CUDA graphs
+        \item loss: decoder CE (+ 1 auxiliary) + all CTC losses
+        \item every number is one training run
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Budget}
+      \begin{itemize}
+        \item 25\,h on one H100 for every model
+        \item epochs from the measured time of one epoch
+        \item the measurement was too slow:\\
+          the trainings took only 19.5 to 24.2\,h\\
+          (baseline \base{hours}\,h, wide Transformer++ \tppw{hours}\,h)
+      \end{itemize}
+      \textbf{Search}
+      \begin{itemize}
+        \item CTC: greedy, output of the last block
+        \item AED rescoring of the 64-best CTC list
+        \item AED+CTC: joint search, scale tuned on dev-other
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Results: loops}
+  \centering
+  \slidetable[0.92\textwidth]{loops-short}
+\end{frame}
+
+\begin{frame}{Results: loops, step by step}
+  \small
+  \begin{itemize}
+    \item One loop, test-other with AED+CTC: \lp{aed_test_other} $\to$ \ctcp{aed_test_other}\,\% (CTC after every pass) $\to$ \scond{aed_test_other}\,\% (self-cond.)
+      $\to$ \inj{aed_test_other}\,\% (prelude inj.) $\to$ \emb{aed_test_other}\,\% (pass emb.)
+    \item Two loops + self-cond.\ + prelude inj.: \twoi{aed_dev_other} / \twoi{aed_test_other}\,\% on dev-other / test-other
+      (\twoi{n_ep} epochs), baseline \base{aed_dev_other} / \base{aed_test_other}\,\% (\base{n_ep} epochs)
+    \item No loop, the same 8 CTC losses + self-cond.: \nols{aed_dev_other} / \nols{aed_test_other}\,\%, behind the baseline on dev-other
+    \item Two passes per loop instead of three: \twotwo{aed_dev_other} / \twotwo{aed_test_other}\,\% with \twotwo{n_ep} epochs
+      (three passes: \twoe{aed_dev_other} / \twoe{aed_test_other}\,\%, \twoe{n_ep} epochs)
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Results: what a pass adds}
+  \begin{columns}[c]
+    \begin{column}{0.5\textwidth}
+      \includegraphics[width=\textwidth]{figures/ctc-depth.pdf}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      CTC loss along the depth,\\
+      loop with CTC after every pass
+      \begin{itemize}
+        \item after pass 1: \ctcp{ctc_12}
+        \item after pass 2: \ctcp{ctc_20}
+        \item after pass 3: \ctcp{ctc_28}, not lower
+        \item after the coda: \ctcp{ctc_32}
+        \item with self-conditioning: \scond{ctc_32}
+      \end{itemize}
+      Two loops with prelude injection end at \twoi{ctc_32}\\[0.3em]
+      16 blocks without a loop: \rel{ctc_16} to \full{ctc_16},\\
+      with 8 CTC losses: \nol{ctc_16}, flat after block 12 (\nol{ctc_12})
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Results: loops vs.\ no loop}
+  \centering
+  \slidetable{baselines-short}
+  \vspace{0.6em}
+  \begin{itemize}
+    \item One epoch: \lp{min} to \twoe{min}\,min with a loop, \base{min}\,min for the baseline
+    \item Greedy CTC, test-other: two loops with prelude injection \twoi{ctc_test_other}\,\%, baseline \base{ctc_test_other}\,\%
+    \item AED+CTC, test-other: two loops with prelude injection \twoi{aed_test_other}\,\%
+      (\twoe{aed_test_other}\,\% with the pass embedding), baseline \base{aed_test_other}\,\%,
+      relative pos.\ \rel{aed_test_other}\,\%
+    \item Transformer++, AED+CTC on test-other: \tppb{aed_test_other}\,\% with 16 blocks,
+      \tpp{aed_test_other}\,\% with 30 blocks, \tppw{aed_test_other}\,\% with dim.\ 1408
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Results: variants of the two loops}
+  \centering
+  \slidetable[0.8\textwidth]{variants}
+  \vspace{0.2em}
+  \footnotesize
+  \begin{itemize}
+    \item Bold: what a row changes in the two loops with all additions (first row)
+    \item Pass in every norm (scale and shift per pass in every layer norm) and zero initial state
+      (input injected before every pass): within about 0.1 of two loops with prelude injection
+      (\twoi{ctc_dev_other} / \twoi{ctc_test_other}, \twoi{aed_dev_other} / \twoi{aed_test_other}\,\%, \twoi{n_ep} epochs)
+    \item No coda ($8 + 4 \times 3 + 4 \times 3$): worse on all four numbers
+    \item Backprop.\ through the last pass only: fails, CTC loss \var{last pass}{ctc_20}, \var{last pass}{ctc_24}, \var{last pass}{ctc_28}
+      after the passes of the second loop (\var{all additions}{ctc_28} with full backpropagation)
+    \item With the zero initial state it trains, but stays 0.5 to 0.8 behind the zero initial state with full backpropagation
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Results: search}
+  \centering
+  \includegraphics[height=0.74\textheight]{figures/wer-search.pdf}
+  \small
+  \begin{itemize}
+    \item On test-other, AED rescoring gains 0.4 to 1.1 over greedy CTC, the joint search up to 0.3 more
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[shrink=6]{Loquacious (25\,000\,h)}
+  \centering
+  \slidetable[0.74\textwidth]{loq-loops}
+  \vspace{0.2em}
+  \footnotesize
+  \begin{itemize}
+    \item Larger and noisier than LibriSpeech, the same 25\,h on one GPU per training, one sub-epoch is 1000\,h
+    \item Without CTC after every pass: about 1.1 behind the baseline on test
+      (\loq{Loop}{ctc_test}, \loq{Two loops}{ctc_test} vs.\ \loq{Conformer (baseline)}{ctc_test}\,\%)
+    \item With it: one loop \loq{Loop, CTC after every pass}{ctc_test}, two loops \loq{Two loops, CTC every pass}{ctc_test}\,\%.
+      Self-conditioning, injection, pass embedding: less than 0.1
+    \item Three passes: one loop about 0.4 behind the baseline, two loops about 0.1
+    \item Two loops with two passes: \loq{Two loops, two passes}{ctc_dev} / \loq{Two loops, two passes}{ctc_test}\,\%
+      with \loq{Two loops, two passes}{n_ep} sub-epochs, the best loop,
+      on par with the Conformer with full RoPE (\loq{Conformer, full RoPE}{ctc_dev} / \loq{Conformer, full RoPE}{ctc_test}\,\%)
+    \item Last pass backprop.: \loq{variant last pass}{ctc_test}\,\%, with zero initial state \loq{variant zero, last pass}{ctc_test}\,\%
+      (\loq{variant all additions}{ctc_test}\,\% with full backpropagation)
+    \item AED+CTC: no loop ahead of the baseline (\loq{Conformer (baseline)}{aed_dev} / \loq{Conformer (baseline)}{aed_test}\,\%),
+      two loops with two passes \loq{Two loops, two passes}{aed_dev} / \loq{Two loops, two passes}{aed_test}\,\%,
+      three passes at least 0.25 behind
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[shrink=4]{Summary}
+  \footnotesize
+  \begin{columns}[t]
+    \begin{column}{0.5\textwidth}
+      \textbf{LibriSpeech, 25\,h on one GPU}
+      \begin{itemize}
+        \item A loop benefits from CTC after every pass and self-conditioning, prelude injection adds about 0.1
+        \item Two loops with these three, dev-other / test-other: \twoi{aed_dev_other} / \twoi{aed_test_other}\,\% vs.\ baseline \base{aed_dev_other} / \base{aed_test_other}\,\% (AED+CTC),
+          \twoi{ctc_dev_other} / \twoi{ctc_test_other} vs.\ \base{ctc_dev_other} / \base{ctc_test_other}\,\% (greedy CTC),
+          with \twoi{n_ep} epochs (\twos{n_ep} without injection)
+        \item No loop, the same 8 CTC losses + self-cond.: part of the greedy gain, 0.2 worse on dev-other (AED+CTC)
+        \item No effect: third pass, pass embedding, pass in every norm, zero initial state
+        \item Worse: no coda. Truncated backpropagation fails or costs 0.5 to 0.8
+        \item Single runs, most differences are 0.1 to 0.2 absolute
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \textbf{Loquacious}
+      \begin{itemize}
+        \item CTC after every pass is needed, two loops are better than one
+        \item Three passes, greedy CTC: 0.1 to 0.4 behind the baseline
+        \item Two loops with two passes, greedy CTC: \loq{Two loops, two passes}{ctc_test} vs.\ \loq{Conformer (baseline)}{ctc_test}\,\% on test
+        \item AED+CTC: no loop ahead, two loops with two passes on par
+          (\loq{Two loops, two passes}{aed_test} vs.\ \loq{Conformer (baseline)}{aed_test}\,\%)
+      \end{itemize}
+      \textbf{Next}
+      \begin{itemize}
+        \item a smaller loop body: more epochs
+        \item comparison at equal epochs
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\appendix
+
+\begin{frame}{Backup: loops, all eval sets}
+  \centering
+  \slidetable{loops}
+\end{frame}
+
+\begin{frame}{Backup: encoders without loops, all eval sets}
+  \centering
+  \slidetable{baselines}
+\end{frame}
+
+\begin{frame}{Backup: CTC loss along the depth}
+  \centering
+  \slidetable[0.82\textwidth]{ctc-depth}
+\end{frame}
+
+\begin{frame}{Backup: CTC loss along the depth, variants of the best loop}
+  \centering
+  \slidetable[0.9\textwidth]{variants-depth}
+\end{frame}
+
+\begin{frame}{Backup: search}
+  \centering
+  \slidetable[0.5\textwidth]{decoding}
+\end{frame}
+
+\end{document}

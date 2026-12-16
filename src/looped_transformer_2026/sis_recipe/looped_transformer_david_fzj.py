@@ -15,6 +15,8 @@ from i6_experiments.users.zeyer.utils.sis_setup import get_setup_prefix_for_modu
 from i6_experiments.users.schmitt.experiments.exp2026_08_27_aed_llm_vocab.sis_recipe.loquacious_aed_packed import (
     _with_train_dataset_opts,
 )
+from sisyphus import tk
+from sisyphus.graph import OutputPath
 
 from looped_transformer_2026.configs import (
     config_aed_packed_muon,
@@ -26,7 +28,7 @@ from looped_transformer_2026.configs import (
 )
 from looped_transformer_2026.train import train
 from looped_transformer_2026.encoder import loop_ctc_layers
-from looped_transformer_2026.sis_recipe.looped_transformer_david import loop_ablation, train_loop
+from looped_transformer_2026.sis_recipe.looped_transformer_david import loop_ablation, train_loop, table
 
 
 def py():
@@ -156,6 +158,68 @@ def loquacious():
     # + self-conditioned CTC
     enc = {**enc, "feedback": "every_pass"}
     train_loop("conformer-L16-ctc2-selfcond", enc, loop_ctc_layers(enc["groups"]), **opts)
+
+    tables(aed)
+
+
+def tables(aed):
+    # the Loquacious tables of paper/ (loq-*), built as tables() of the RZ recipe from the outputs registered above
+    out = {t.name: t._sis_path for t in tk.sis_graph.targets if isinstance(t, OutputPath)}
+    c, x = "\\cmark", "\\xmark"
+    every, every4 = "4, 12, 20, 28, 32", "4, 8, \\dots, 32"
+    sets = ["dev", "test"]
+    # dev and test by the corpus an utterance comes from
+    sources = [f"{s}_{k}" for s in sets for k in ["voxpopuli", "commonvoice", "librispeech", "yodas"]]
+
+    # ctc: positions of the CTC losses; the rows with + add one change each to the row above
+    rows, by_source = [], []
+    for name, label, ctc, fb, inj, emb in [
+        ("conformer-L16", "Conformer (baseline)", "4, 10, 16", "", "", ""),
+        ("conformer-L16-ctc2", "No loop, 8 CTC losses", "2, 4, \\dots, 16", x, "", ""),
+        ("conformer-L16-ctc2-selfcond", "+ self-cond., no loop", "2, 4, \\dots, 16", c, "", ""),
+        ("loopconformer-4-8x3-4", "Loop", "4, 28, 32", x, x, x),
+        ("loopconformer-4-8x3-4-ctcpass", "Loop, CTC after every pass", every, x, x, x),
+        ("loopconformer-4-8x3-4-selfcond", "+ self-conditioning", every, c, x, x),
+        ("loopconformer-4-8x3-4-selfcond-inj", "+ prelude injection", every, c, c, x),
+        ("loopconformer-4-8x3-4-selfcond-inj-pass", "+ pass embedding", every, c, c, c),
+        ("loopconformer-4-8x2-4-selfcond-inj", "Loop, two passes", "4, 12, 20, 24", c, c, x),
+        ("loopconformer-4-4x3-4x3-4", "Two loops", "4, 16, 28, 32", x, x, x),
+        ("loopconformer-4-4x3-4x3-4-ctcpass", "Two loops, CTC every pass", every4, x, x, x),
+        ("loopconformer-4-4x3-4x3-4-selfcond", "+ self-cond., two loops", every4, c, x, x),
+        ("loopconformer-4-4x3-4x3-4-selfcond-inj", "+ prelude inj., two loops", every4, c, c, x),
+        ("loopconformer-4-4x3-4x3-4-selfcond-inj-pass", "+ pass emb., two loops", every4, c, c, c),
+        ("loopconformer-4-4x2-4x2-4-selfcond-inj-pass", "Two loops, two passes", "4, 8, \\dots, 24", c, c, c),
+    ]:
+        rows.append({"model": label, "ctc": ctc, "fb": fb, "inj": inj, "emb": emb, **cells(out, aed, name, sets)})
+        by_source.append({"model": label, **{k: v for k, v in cells(out, aed, name, sources).items() if k.startswith("aed_")}})
+    table("loq-loops", list(rows[0]), rows)
+    table("loq-sources", list(by_source[0]), by_source)
+
+    # variants of the best loop (two loops with all additions): one column per property, bold = differs from the first row
+    full, bold = "$4 + 4 \\times 3 + 4 \\times 3 + 4$", "\\textbf{%s}"
+    rows = []
+    for name, groups, cond, init, bp in [
+        ("loopconformer-4-4x3-4x3-4-selfcond-inj-pass", full, "loop input", "loop input", "all passes"),
+        ("loopconformer-4-4x3-4x3-4-selfcond-inj-passnorm", full, bold % "every norm", "loop input", "all passes"),
+        ("loopconformer-4-4x3-4x3-4-selfcond-inj-pass-h0zero", full, "loop input", bold % "zero", "all passes"),
+        ("loopconformer-8-4x3-4x3-selfcond-inj-pass", bold % "\\boldmath$8 + 4 \\times 3 + 4 \\times 3$", "loop input",
+         "loop input", "all passes"),
+        ("loopconformer-4-4x3-4x3-4-selfcond-inj-pass-bp1", full, "loop input", "loop input", bold % "last pass"),
+        ("loopconformer-4-4x3-4x3-4-selfcond-inj-pass-h0zero-bp1", full, "loop input", bold % "zero", bold % "last pass"),
+    ]:
+        row = {k: v for k, v in cells(out, aed, name, sets).items() if k != "hours"}
+        rows.append({"groups": groups, "cond": cond, "init": init, "bp": bp, **row})
+    table("loq-variants", list(rows[0]), rows)
+
+
+def cells(out, aed, name, sets):
+    # sub-epochs, training time, WERs of the greedy CTC search and of the joint AED+CTC search of one model
+    name = f"{aed}{name}-D1024-spm10k-aedctc-mgpu4-9h"
+    row = {"n_ep": out[f"{name}/n_ep"], "hours": out[f"{name}/train_time_hours"]}
+    for k, search in [("ctc", "ctc-greedy"), ("aed", "aed+ctc/recog-1stpass")]:
+        wer = out[f"{name}/{search}-res.txt"]
+        row.update({f"{k}_{s}": (wer, s) for s in sets})
+    return row
 
 
 def recog_batched(name, model, *, task, ctc_layer=None, extra_config=None, prefix):

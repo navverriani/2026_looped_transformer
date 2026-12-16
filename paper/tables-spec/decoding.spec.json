@@ -1,0 +1,16 @@
+{
+  "label": "tab:decoding",
+  "no_label_col": true,
+  "col_align": "|l||c|c||c|c||c|c|",
+  "columns": {
+    "model": {"header": "Encoder", "header_align": "l", "merge": false},
+    "ctc_dev_other": {"header": "dev", "group": "CTC", "fmt": "{:.2f}"},
+    "ctc_test_other": {"header": "test", "group": "CTC", "fmt": "{:.2f}"},
+    "rescore_dev_other": {"header": "dev", "group": "+ AED resc.", "fmt": "{:.2f}"},
+    "rescore_test_other": {"header": "test", "group": "+ AED resc.", "fmt": "{:.2f}"},
+    "joint_dev_other": {"header": "dev", "group": "AED+CTC", "fmt": "{:.2f}"},
+    "joint_test_other": {"header": "test", "group": "AED+CTC", "fmt": "{:.2f}"}
+  },
+  "header_rules": false,
+  "adjustbox": true
+}

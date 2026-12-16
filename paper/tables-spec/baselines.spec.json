@@ -1,0 +1,87 @@
+{
+  "label": "tab:baselines",
+  "no_label_col": true,
+  "float_spec": "table*",
+  "col_align": "|l|l|c|c|c|c|c||c|c|c|c||c|c|c|c|",
+  "columns": {
+    "enc": {
+      "header": "Encoder",
+      "header_align": "l"
+    },
+    "pos": {
+      "header": "Positional \\\\ encoding",
+      "header_align": "l"
+    },
+    "blocks": {
+      "header": "Blocks",
+      "fmt": "{:.0f}"
+    },
+    "dim": {
+      "header": "Dim.",
+      "fmt": "{:.0f}"
+    },
+    "params": {
+      "header": "Params \\\\ {\\normalfont [M]}",
+      "fmt": "{:.0f}"
+    },
+    "n_ep": {
+      "header": "Epochs",
+      "fmt": "{:.0f}"
+    },
+    "hours": {
+      "header": "Train \\\\ time \\\\ {\\normalfont [h]}",
+      "fmt": "{:.1f}"
+    },
+    "ctc_dev_clean": {
+      "header": "clean",
+      "group": "dev",
+      "supergroup": "Greedy CTC, WER {\\normalfont [\\%]}",
+      "fmt": "{:.2f}"
+    },
+    "ctc_dev_other": {
+      "header": "other",
+      "group": "dev",
+      "supergroup": "Greedy CTC, WER {\\normalfont [\\%]}",
+      "fmt": "{:.2f}"
+    },
+    "ctc_test_clean": {
+      "header": "clean",
+      "group": "test",
+      "supergroup": "Greedy CTC, WER {\\normalfont [\\%]}",
+      "fmt": "{:.2f}"
+    },
+    "ctc_test_other": {
+      "header": "other",
+      "group": "test",
+      "supergroup": "Greedy CTC, WER {\\normalfont [\\%]}",
+      "fmt": "{:.2f}"
+    },
+    "aed_dev_clean": {
+      "header": "clean",
+      "group": "dev",
+      "supergroup": "AED+CTC, WER {\\normalfont [\\%]}",
+      "fmt": "{:.2f}"
+    },
+    "aed_dev_other": {
+      "header": "other",
+      "group": "dev",
+      "supergroup": "AED+CTC, WER {\\normalfont [\\%]}",
+      "fmt": "{:.2f}"
+    },
+    "aed_test_clean": {
+      "header": "clean",
+      "group": "test",
+      "supergroup": "AED+CTC, WER {\\normalfont [\\%]}",
+      "fmt": "{:.2f}"
+    },
+    "aed_test_other": {
+      "header": "other",
+      "group": "test",
+      "supergroup": "AED+CTC, WER {\\normalfont [\\%]}",
+      "fmt": "{:.2f}"
+    }
+  },
+  "header_rules": false,
+  "auto_merge": true,
+  "merge_hierarchical": true
+}

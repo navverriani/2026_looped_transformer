@@ -1,0 +1,10 @@
+\caption{\textbf{Encoders without loops},
+LibriSpeech 960\,h, CTC+AED,
+25\,h budget on one H100 each.
+Epochs: what fits into the budget, from the measured time of one epoch.
+Params: encoder only.
+Positional encoding: RoPE on half or on all dimensions of each head, or relative.
+Greedy CTC: best path of the CTC output after the last block.
+AED+CTC: joint search.
+Train time: training steps without evaluation.
+With dimension 1408, training was slower than the measurement of its epoch.}

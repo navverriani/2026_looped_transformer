@@ -19,6 +19,83 @@ The setup is based on:
   We derive our code (modeling, training, decoding, recipes) from existing example code.
 
 
+## Report
+
+`paper/report.pdf` is the report of the project (EPFL CS-433, project 2):
+looped Conformer encoders for speech recognition under a fixed training budget of 25 h on one GPU.
+Its sources are `paper/report.tex` and `paper/appendix.tex`, and `paper/README.md` describes how its tables,
+plots and quoted numbers are generated from the outputs of the experiments.
+
+
+## Code organization
+
+```text
+src/looped_transformer_2026/
+├── encoder.py        # LoopEncoder: groups of blocks with passes, CTC loss after every pass,
+│                     #   self-conditioning, prelude injection, pass embedding, truncated backpropagation
+├── configs.py        # all model and training settings (baseline Conformer, loop encoder, Transformer++, training config)
+├── train.py          # train(): training with a budget of hours, recog(): greedy CTC, AED rescoring, joint AED+CTC search
+├── jobs/
+│   ├── epoch_time.py     # job 1 of the budget protocol: two epochs of the exact config, time of the second one
+│   └── train_budget.py   # job 2: number of epochs from this time, then the training
+├── rope_attention.py     # self-attention with RoPE on a fraction of each head
+├── loop_aed_model.py     # AED model whose encoder feeds its CTC prediction back (self-conditioning)
+├── looped_encoder.py, looped_aed_model.py, looped_ctc_model.py
+│                         # looped encoder with depth conditioning (LARM) and its models, used in the runs on Kuma
+└── sis_recipe/           # the experiments, one Sisyphus recipe per person and cluster
+    ├── looped_transformer_david.py           # the 25 encoders on LibriSpeech and on Loquacious, tables of the report
+    ├── looped_transformer_oleksandr.py       # looped encoders with half the parameters at equal compute
+    ├── looped_transformer_oleksandr_kuma.py  # the same on one L40S of the Kuma cluster (the runs of the report)
+    ├── looped_transformer_david_kuma.py, looped_transformer_david_fzj.py,
+    │   looped_transformer_albert.py, looped_transformer_taha.py   # further recipes, not used for the report
+    └── aed_base.py, ctc.py                   # first baselines of the project
+tests/                # unit tests of the encoders, the models and RoPE (pytest)
+experiment_notes/     # notes and result tables per person
+paper/                # report, slides, and the scripts that generate their tables and plots
+requirements.txt      # Python packages
+```
+
+Branch `maze` has the maze experiments of the report in addition:
+`src/looped_transformer_2026/maze/` (path marking on grids, passes at test time),
+`src/looped_transformer_2026/flexmaze/` with `sis_recipe/flexmaze_taha.py` (maze benchmark of FlexMDM),
+their tests, and the notes `experiment_notes/taha.md` and `experiment_notes/taha_flexmaze.md`.
+
+
+## Reproducing the results
+
+1. Follow "Setup" below, with the packages of `requirements.txt`.
+2. Speech recognition on LibriSpeech and Loquacious (the main table of the report and its appendix tables):
+
+   ```shell
+   python ./sis manager recipe/looped_transformer_2026/sis_recipe/looped_transformer_david.py
+   ```
+
+   This one graph prepares the data, measures the epoch time of every model, trains it for 25 h on one GPU,
+   runs the three searches, scores them with sclite, and registers the tables as outputs
+   (`output/tables-data-preview/`).
+   Data preparation is part of the graph:
+   the dataset jobs of i6_experiments prepare LibriSpeech and Loquacious and the SentencePiece vocabulary.
+   No data and no checkpoints are stored in this repository:
+   both corpora are public (LibriSpeech: https://www.openslr.org/12,
+   Loquacious: https://huggingface.co/datasets/speechbrain/LoquaciousSet),
+   and one checkpoint of an encoder with 389M parameters is far above the file size limit of GitHub.
+   Every checkpoint is reproduced by the graph above.
+   One training runs for 25 h on one NVIDIA H100 (about 50 GB of GPU memory in use), and there are 50 trainings.
+3. Half the parameters at equal compute (one L40S, 55 h per model):
+   `sis_recipe/looped_transformer_oleksandr_kuma.py`, started the same way.
+   Its results are in `experiment_notes/oleksandr.md`.
+4. Maze experiments: branch `maze`,
+   `PYTHONPATH=src python -m looped_transformer_2026.maze.train --exp all` (runs on a laptop),
+   and `sis_recipe/flexmaze_taha.py` for the maze benchmark of FlexMDM.
+   Their results are in `experiment_notes/taha.md` and `experiment_notes/taha_flexmaze.md`.
+5. Report: `make -C paper` builds the PDFs from the data in `paper/tables-data/`.
+   `paper/README.md` describes the scripts between the outputs of the experiments and the tables.
+6. Tests: `pytest tests/` with RETURNN, Sisyphus, the recipe folder and `src/` on the Python path, in the setup directory:
+   `PYTHONPATH=tools/returnn:tools/sisyphus:recipe:repos/2026_looped_transformer/src pytest repos/2026_looped_transformer/tests`.
+   They need a recent RETURNN checkout (we used the master branch of 2026-11-20).
+   One test compares with `x-transformers` and is skipped if this package is not installed.
+
+
 ## Usage
 
 In the setup directory (see setup below), run:
@@ -166,7 +243,8 @@ See [Sisyphus documentation](https://sisyphus-workflow-manager.readthedocs.io/).
 6. Create some Python environment.
 You can use `virtualenv` or `conda` or other tools.
 We tested our setup with PyTorch 2.5.1.
-Install missing dependencies:
+For the results of the report we used Python 3.12 and PyTorch 2.12.1.
+Install missing dependencies (`pip install -r requirements.txt`):
 ```text
 numpy
 torch

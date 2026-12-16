@@ -1,0 +1,66 @@
+% the experiments and how each one follows from the baseline
+\begin{tikzpicture}[x=1cm, y=1cm, font=\scriptsize, text=ink,
+    exp/.style={box, minimum width=2.35cm, minimum height=0.8cm},
+    var/.style={exp, minimum width=1.95cm},
+    lab/.style={text=inktwo, font=\scriptsize, anchor=west}]
+  \node[exp, fill=plainfill, draw=ink, minimum width=2.7cm, minimum height=1.2cm] (base) at (0,0)
+    {\textbf{Conformer}\\16 blocks, dim.\ 1024\\RoPE on half of a head};
+
+  \node[lab] at (2.55,2.42) {positional encoding};
+  \node[exp] (rel) at (3.9,1.8) {relative};
+  \node[exp] (full) at (6.6,1.8) {RoPE on the full head};
+
+  \node[lab] at (2.55,0.62) {block type and size};
+  \node[exp] (tpp) at (3.9,0) {\textbf{Transformer++}\\16 blocks};
+  \node[exp] (deep) at (6.6,0) {30 blocks\\Conformer's size};
+  \node[exp] (wide) at (9.3,0) {dim.\ 1408\\Conformer's size};
+
+  \node[lab] at (2.55,-1.18) {loops over the same 16 blocks};
+  \node[exp, fill=loopblue!22, draw=none] (loop) at (3.9,-1.8) {\textbf{Loop}\\$4 + 8 \times 3 + 4$};
+  \node[exp] (pass) at (6.6,-1.8) {CTC after\\every pass};
+  \node[exp] (fb) at (9.3,-1.8) {+ self-\\conditioning};
+  \node[exp] (inj) at (12.0,-1.8) {+ prelude\\injection};
+  \node[exp] (emb) at (14.7,-1.8) {+ pass\\embedding};
+  \node[exp, fill=looporange!24, draw=none] (two) at (3.9,-3.0) {\textbf{Two loops}\\$4 + 4 \times 3 + 4 \times 3 + 4$};
+  % the follow-up runs (a box in progress gets the option dashed)
+  \node[exp] (short) at (12.0,-0.6) {two passes\\$4 + 8 \times 2 + 4$};
+  \node[exp] (pass2) at (6.6,-3.0) {CTC after\\every pass};
+  \node[exp] (fb2) at (9.3,-3.0) {+ self-\\conditioning};
+  \node[exp] (inj2) at (12.0,-3.0) {+ prelude\\injection};
+  \node[exp] (emb2) at (14.7,-3.0) {+ pass\\embedding};
+  % controls without a loop: the CTC losses of the two loops on the baseline
+  \node[lab] at (7.95,2.42) {no loop, CTC losses as in the two loops};
+  \node[exp] (ctc2) at (9.3,1.8) {8 CTC losses\\shared output layer};
+  \node[exp] (ctc2s) at (12.0,1.8) {+ self-\\conditioning};
+  % variants of the two loops with all additions
+  \node[lab] at (2.55,-3.68) {variants of the two loops with all additions};
+  \node[var] (v1) at (3.9,-4.8) {two passes\\per loop};
+  \node[var] (v2) at (6.06,-4.8) {pass in\\every norm};
+  \node[var] (v3) at (8.22,-4.8) {zero\\initial state};
+  \node[var] (v4) at (10.38,-4.8) {no coda\\$8 {+} 4 {\times} 3 {+} 4 {\times} 3$};
+  \node[var] (v5) at (12.54,-4.8) {truncated\\backprop.};
+  \node[var] (v6) at (14.7,-4.8) {zero initial state,\\truncated\\backprop.};
+
+  % siblings hang on one line from their parent, a chain means one change on top of the other
+  \draw[flow, rounded corners=3pt] (base.north) |- (3.9,1.12) -- (rel.south);
+  \draw[flow, rounded corners=3pt] (3.9,1.12) -| (full.south);
+  \draw[flow] (base) -- (tpp);
+  \draw[flow, rounded corners=3pt] (tpp.south) |- (6.6,-0.68) -- (deep.south);
+  \draw[flow, rounded corners=3pt] (6.6,-0.68) -| (wide.south);
+  \draw[flow, rounded corners=3pt] (base.south) |- (loop.west);
+  \draw[flow] (loop) -- (pass);
+  \draw[flow] (pass) -- (fb);
+  \draw[flow] (fb) -- (inj);
+  \draw[flow] (inj) -- (emb);
+  \draw[flow] (loop) -- (two);
+  \draw[flow] (inj) -- (short);
+  \draw[flow] (two) -- (pass2);
+  \draw[flow] (pass2) -- (fb2);
+  \draw[flow] (fb2) -- (inj2);
+  \draw[flow] (inj2) -- (emb2);
+  \draw[flow, rounded corners=3pt] (6.6,1.12) -| (ctc2.south);
+  \draw[flow] (ctc2) -- (ctc2s);
+  \draw[flow] (emb2) -- (v6);
+  \foreach \v in {v1, v2, v3, v4, v5}
+    \draw[flow, rounded corners=3pt] (14.7,-3.95) -| (\v.north);
+\end{tikzpicture}

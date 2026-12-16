@@ -1,0 +1,182 @@
+[
+  {
+    "model": "Conformer (baseline)",
+    "ctc_dev_other": 4.81,
+    "ctc_test_other": 5.12,
+    "rescore_dev_other": 4.22,
+    "rescore_test_other": 4.5,
+    "joint_dev_other": 4.09,
+    "joint_test_other": 4.42
+  },
+  {
+    "model": "Conformer, relative pos.",
+    "ctc_dev_other": 4.88,
+    "ctc_test_other": 5.26,
+    "rescore_dev_other": 4.28,
+    "rescore_test_other": 4.5,
+    "joint_dev_other": 4.15,
+    "joint_test_other": 4.3
+  },
+  {
+    "model": "Conformer, full RoPE",
+    "ctc_dev_other": 4.78,
+    "ctc_test_other": 5.14,
+    "rescore_dev_other": 4.22,
+    "rescore_test_other": 4.54,
+    "joint_dev_other": 4.11,
+    "joint_test_other": 4.4
+  },
+  {
+    "model": "No loop, 8 CTC losses",
+    "ctc_dev_other": 4.74,
+    "ctc_test_other": 5.0,
+    "rescore_dev_other": 4.37,
+    "rescore_test_other": 4.43,
+    "joint_dev_other": 4.31,
+    "joint_test_other": 4.43
+  },
+  {
+    "model": "+ self-cond., no loop",
+    "ctc_dev_other": 4.67,
+    "ctc_test_other": 4.93,
+    "rescore_dev_other": 4.37,
+    "rescore_test_other": 4.5,
+    "joint_dev_other": 4.34,
+    "joint_test_other": 4.48
+  },
+  {
+    "model": "Transformer++",
+    "ctc_dev_other": 6.49,
+    "ctc_test_other": 6.55,
+    "rescore_dev_other": 5.39,
+    "rescore_test_other": 5.57,
+    "joint_dev_other": 5.05,
+    "joint_test_other": 5.35
+  },
+  {
+    "model": "Transformer++, 30 blocks",
+    "ctc_dev_other": 5.79,
+    "ctc_test_other": 6.17,
+    "rescore_dev_other": 4.95,
+    "rescore_test_other": 5.42,
+    "joint_dev_other": 4.77,
+    "joint_test_other": 5.24
+  },
+  {
+    "model": "Transformer++, dim. 1408",
+    "ctc_dev_other": 6.58,
+    "ctc_test_other": 6.82,
+    "rescore_dev_other": 5.48,
+    "rescore_test_other": 5.75,
+    "joint_dev_other": 5.19,
+    "joint_test_other": 5.48
+  },
+  {
+    "model": "Loop",
+    "ctc_dev_other": 5.32,
+    "ctc_test_other": 5.66,
+    "rescore_dev_other": 4.72,
+    "rescore_test_other": 5.02,
+    "joint_dev_other": 4.61,
+    "joint_test_other": 4.88
+  },
+  {
+    "model": "Loop, CTC after every pass",
+    "ctc_dev_other": 5.1,
+    "ctc_test_other": 5.34,
+    "rescore_dev_other": 4.51,
+    "rescore_test_other": 4.79,
+    "joint_dev_other": 4.43,
+    "joint_test_other": 4.66
+  },
+  {
+    "model": "+ self-conditioning",
+    "ctc_dev_other": 4.93,
+    "ctc_test_other": 5.05,
+    "rescore_dev_other": 4.36,
+    "rescore_test_other": 4.6,
+    "joint_dev_other": 4.25,
+    "joint_test_other": 4.53
+  },
+  {
+    "model": "+ prelude injection",
+    "ctc_dev_other": 4.81,
+    "ctc_test_other": 5.13,
+    "rescore_dev_other": 4.22,
+    "rescore_test_other": 4.54,
+    "joint_dev_other": 4.12,
+    "joint_test_other": 4.46
+  },
+  {
+    "model": "+ pass embedding",
+    "ctc_dev_other": 4.9,
+    "ctc_test_other": 5.1,
+    "rescore_dev_other": 4.33,
+    "rescore_test_other": 4.54,
+    "joint_dev_other": 4.22,
+    "joint_test_other": 4.46
+  },
+  {
+    "model": "Loop, two passes",
+    "ctc_dev_other": 4.78,
+    "ctc_test_other": 5.16,
+    "rescore_dev_other": 4.28,
+    "rescore_test_other": 4.58,
+    "joint_dev_other": 4.2,
+    "joint_test_other": 4.49
+  },
+  {
+    "model": "Two loops",
+    "ctc_dev_other": 5.16,
+    "ctc_test_other": 5.46,
+    "rescore_dev_other": 4.59,
+    "rescore_test_other": 4.87,
+    "joint_dev_other": 4.47,
+    "joint_test_other": 4.74
+  },
+  {
+    "model": "Two loops, CTC every pass",
+    "ctc_dev_other": 4.7,
+    "ctc_test_other": 5.06,
+    "rescore_dev_other": 4.2,
+    "rescore_test_other": 4.59,
+    "joint_dev_other": 4.13,
+    "joint_test_other": 4.57
+  },
+  {
+    "model": "+ self-cond., two loops",
+    "ctc_dev_other": 4.64,
+    "ctc_test_other": 4.99,
+    "rescore_dev_other": 4.21,
+    "rescore_test_other": 4.61,
+    "joint_dev_other": 4.16,
+    "joint_test_other": 4.56
+  },
+  {
+    "model": "+ prelude inj., two loops",
+    "ctc_dev_other": 4.41,
+    "ctc_test_other": 4.84,
+    "rescore_dev_other": 4.01,
+    "rescore_test_other": 4.45,
+    "joint_dev_other": 3.97,
+    "joint_test_other": 4.39
+  },
+  {
+    "model": "+ pass emb., two loops",
+    "ctc_dev_other": 4.65,
+    "ctc_test_other": 4.93,
+    "rescore_dev_other": 4.19,
+    "rescore_test_other": 4.38,
+    "joint_dev_other": 4.16,
+    "joint_test_other": 4.28
+  },
+  {
+    "model": "Two loops, two passes",
+    "ctc_dev_other": 4.46,
+    "ctc_test_other": 4.88,
+    "rescore_dev_other": 4.01,
+    "rescore_test_other": 4.42,
+    "joint_dev_other": 4.0,
+    "joint_test_other": 4.43
+  }
+]

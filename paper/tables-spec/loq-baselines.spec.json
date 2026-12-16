@@ -1,0 +1,43 @@
+{
+  "label": "tab:loq-baselines",
+  "no_label_col": true,
+  "float_spec": "table*",
+  "adjustbox": true,
+  "col_align": "|l|c|c||c|c||c|c|",
+  "columns": {
+    "model": {
+      "header": "Encoder",
+      "header_align": "l",
+      "merge": false
+    },
+    "n_ep": {
+      "header": "Sub- \\\\ epochs",
+      "fmt": "{:.0f}"
+    },
+    "hours": {
+      "header": "Train \\\\ time {\\normalfont [h]}",
+      "fmt": "{:.1f}"
+    },
+    "ctc_dev": {
+      "header": "dev",
+      "group": "Greedy CTC",
+      "fmt": "{:.2f}"
+    },
+    "ctc_test": {
+      "header": "test",
+      "group": "Greedy CTC",
+      "fmt": "{:.2f}"
+    },
+    "aed_dev": {
+      "header": "dev",
+      "group": "AED+CTC",
+      "fmt": "{:.2f}"
+    },
+    "aed_test": {
+      "header": "test",
+      "group": "AED+CTC",
+      "fmt": "{:.2f}"
+    }
+  },
+  "header_rules": false
+}

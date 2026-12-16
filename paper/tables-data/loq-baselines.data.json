@@ -1,0 +1,56 @@
+[
+  {
+    "model": "Conformer (baseline)",
+    "n_ep": 84,
+    "hours": 20.3,
+    "ctc_dev": 7.81,
+    "ctc_test": 8.6,
+    "aed_dev": 6.94,
+    "aed_test": 7.85
+  },
+  {
+    "model": "Conformer, relative pos.",
+    "n_ep": 71,
+    "hours": 21.7,
+    "ctc_dev": 8.05,
+    "ctc_test": 8.83,
+    "aed_dev": 7.27,
+    "aed_test": 8.19
+  },
+  {
+    "model": "Conformer, full RoPE",
+    "n_ep": 86,
+    "hours": 21.4,
+    "ctc_dev": 7.66,
+    "ctc_test": 8.49,
+    "aed_dev": 6.84,
+    "aed_test": 7.79
+  },
+  {
+    "model": "Transformer++",
+    "n_ep": 136,
+    "hours": 19.6,
+    "ctc_dev": 8.67,
+    "ctc_test": 9.46,
+    "aed_dev": 7.29,
+    "aed_test": 8.09
+  },
+  {
+    "model": "Transformer++, 30 blocks",
+    "n_ep": 89,
+    "hours": 21.5,
+    "ctc_dev": 8.21,
+    "ctc_test": 8.97,
+    "aed_dev": 7.17,
+    "aed_test": 7.94
+  },
+  {
+    "model": "Transformer++, dim. 1408",
+    "n_ep": 106,
+    "hours": 21.7,
+    "ctc_dev": 8.44,
+    "ctc_test": 9.11,
+    "aed_dev": 7.26,
+    "aed_test": 7.97
+  }
+]

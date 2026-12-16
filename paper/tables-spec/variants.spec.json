@@ -1,0 +1,50 @@
+{
+  "label": "tab:variants",
+  "no_label_col": true,
+  "float_spec": "table*",
+  "col_align": "|l|c|c|c|c||c|c||c|c|",
+  "columns": {
+    "groups": {
+      "header": "Blocks",
+      "header_align": "l",
+      "merge": false
+    },
+    "cond": {
+      "header": "Pass \\\\ given at",
+      "merge": false
+    },
+    "init": {
+      "header": "Initial \\\\ state",
+      "merge": false
+    },
+    "bp": {
+      "header": "Backprop. \\\\ through",
+      "merge": false
+    },
+    "n_ep": {
+      "header": "Ep.",
+      "fmt": "{:.0f}"
+    },
+    "ctc_dev_other": {
+      "header": "dev",
+      "group": "Greedy CTC",
+      "fmt": "{:.2f}"
+    },
+    "ctc_test_other": {
+      "header": "test",
+      "group": "Greedy CTC",
+      "fmt": "{:.2f}"
+    },
+    "aed_dev_other": {
+      "header": "dev",
+      "group": "AED+CTC",
+      "fmt": "{:.2f}"
+    },
+    "aed_test_other": {
+      "header": "test",
+      "group": "AED+CTC",
+      "fmt": "{:.2f}"
+    }
+  },
+  "header_rules": false
+}

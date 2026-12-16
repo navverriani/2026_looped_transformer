@@ -1,0 +1,23 @@
+# Python packages of the setup (see README.md, "Setup"). RETURNN, Sisyphus, i6_core and i6_experiments are git clones.
+# Used for the results of the report: Python 3.12, torch 2.12.1 (CUDA 13), numpy 2.5.5.
+numpy
+torch
+torchaudio
+torchcodec
+datasets
+psutil
+sentencepiece
+dm-tree
+h5py
+flask
+soundfile
+librosa
+resampy
+ipython
+better_exchook
+lovely_tensors
+background_zmq_ipython
+# tables and plots of paper/ (paper/scripts)
+matplotlib
+# tests (tests/)
+pytest

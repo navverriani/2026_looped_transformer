@@ -1,0 +1,17 @@
+% colors and TikZ styles of the diagrams, shared by the report and the slides
+\definecolor{loopblue}{HTML}{257DE0}
+\definecolor{looporange}{HTML}{F47230}
+\definecolor{fbgreen}{HTML}{00B894}
+\definecolor{injyellow}{HTML}{F2A600}
+\definecolor{embmagenta}{HTML}{EE7FAC}
+\definecolor{ink}{HTML}{191919}
+\definecolor{inktwo}{HTML}{666666}
+\definecolor{plainfill}{HTML}{EDEDED}
+\definecolor{rulegray}{HTML}{B5B5B5}
+\tikzset{
+  seg/.style={draw=white, line width=1.2pt, rounded corners=1.5pt, fill=#1},
+  box/.style={draw=rulegray, line width=0.5pt, rounded corners=1.5pt, fill=white, align=center, inner sep=3pt},
+  flow/.style={-{Stealth[length=4pt]}, line width=0.6pt, draw=inktwo},
+  tapon/.style={fill=ink, draw=ink, line width=0.5pt},
+  tapopt/.style={fill=white, draw=ink, line width=0.5pt},
+}

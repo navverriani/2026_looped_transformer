@@ -1,0 +1,167 @@
+[
+  {
+    "model": "Conformer (baseline)",
+    "aed_dev_voxpopuli": 7.09,
+    "aed_dev_commonvoice": 9.75,
+    "aed_dev_librispeech": 4.55,
+    "aed_dev_yodas": 12.3,
+    "aed_test_voxpopuli": 7.22,
+    "aed_test_commonvoice": 12.14,
+    "aed_test_librispeech": 4.68,
+    "aed_test_yodas": 13.12
+  },
+  {
+    "model": "No loop, 8 CTC losses",
+    "aed_dev_voxpopuli": 7.14,
+    "aed_dev_commonvoice": 10.06,
+    "aed_dev_librispeech": 4.65,
+    "aed_dev_yodas": 12.25,
+    "aed_test_voxpopuli": 7.22,
+    "aed_test_commonvoice": 12.65,
+    "aed_test_librispeech": 4.75,
+    "aed_test_yodas": 13.04
+  },
+  {
+    "model": "+ self-cond., no loop",
+    "aed_dev_voxpopuli": 7.22,
+    "aed_dev_commonvoice": 10.51,
+    "aed_dev_librispeech": 4.91,
+    "aed_dev_yodas": 11.87,
+    "aed_test_voxpopuli": 7.27,
+    "aed_test_commonvoice": 13.45,
+    "aed_test_librispeech": 4.88,
+    "aed_test_yodas": 12.37
+  },
+  {
+    "model": "Loop",
+    "aed_dev_voxpopuli": 7.54,
+    "aed_dev_commonvoice": 11.36,
+    "aed_dev_librispeech": 5.22,
+    "aed_dev_yodas": 14.56,
+    "aed_test_voxpopuli": 7.49,
+    "aed_test_commonvoice": 14.0,
+    "aed_test_librispeech": 5.44,
+    "aed_test_yodas": 14.87
+  },
+  {
+    "model": "Loop, CTC after every pass",
+    "aed_dev_voxpopuli": 7.28,
+    "aed_dev_commonvoice": 10.86,
+    "aed_dev_librispeech": 4.86,
+    "aed_dev_yodas": 12.25,
+    "aed_test_voxpopuli": 7.5,
+    "aed_test_commonvoice": 13.28,
+    "aed_test_librispeech": 4.94,
+    "aed_test_yodas": 12.68
+  },
+  {
+    "model": "+ self-conditioning",
+    "aed_dev_voxpopuli": 7.3,
+    "aed_dev_commonvoice": 10.96,
+    "aed_dev_librispeech": 4.91,
+    "aed_dev_yodas": 12.41,
+    "aed_test_voxpopuli": 7.32,
+    "aed_test_commonvoice": 13.74,
+    "aed_test_librispeech": 5.07,
+    "aed_test_yodas": 12.29
+  },
+  {
+    "model": "+ prelude injection",
+    "aed_dev_voxpopuli": 7.28,
+    "aed_dev_commonvoice": 10.97,
+    "aed_dev_librispeech": 4.85,
+    "aed_dev_yodas": 11.31,
+    "aed_test_voxpopuli": 7.29,
+    "aed_test_commonvoice": 13.37,
+    "aed_test_librispeech": 4.96,
+    "aed_test_yodas": 12.15
+  },
+  {
+    "model": "+ pass embedding",
+    "aed_dev_voxpopuli": 7.33,
+    "aed_dev_commonvoice": 10.68,
+    "aed_dev_librispeech": 4.79,
+    "aed_dev_yodas": 12.36,
+    "aed_test_voxpopuli": 7.26,
+    "aed_test_commonvoice": 13.4,
+    "aed_test_librispeech": 4.99,
+    "aed_test_yodas": 13.72
+  },
+  {
+    "model": "Loop, two passes",
+    "aed_dev_voxpopuli": 7.51,
+    "aed_dev_commonvoice": 10.69,
+    "aed_dev_librispeech": 4.82,
+    "aed_dev_yodas": 13.28,
+    "aed_test_voxpopuli": 7.4,
+    "aed_test_commonvoice": 13.19,
+    "aed_test_librispeech": 4.94,
+    "aed_test_yodas": 13.85
+  },
+  {
+    "model": "Two loops",
+    "aed_dev_voxpopuli": 7.65,
+    "aed_dev_commonvoice": 11.81,
+    "aed_dev_librispeech": 5.15,
+    "aed_dev_yodas": 14.68,
+    "aed_test_voxpopuli": 7.6,
+    "aed_test_commonvoice": 14.83,
+    "aed_test_librispeech": 5.4,
+    "aed_test_yodas": 14.85
+  },
+  {
+    "model": "Two loops, CTC every pass",
+    "aed_dev_voxpopuli": 7.31,
+    "aed_dev_commonvoice": 10.7,
+    "aed_dev_librispeech": 4.73,
+    "aed_dev_yodas": 11.13,
+    "aed_test_voxpopuli": 7.27,
+    "aed_test_commonvoice": 13.24,
+    "aed_test_librispeech": 4.87,
+    "aed_test_yodas": 12.34
+  },
+  {
+    "model": "+ self-cond., two loops",
+    "aed_dev_voxpopuli": 7.18,
+    "aed_dev_commonvoice": 10.85,
+    "aed_dev_librispeech": 4.94,
+    "aed_dev_yodas": 11.16,
+    "aed_test_voxpopuli": 7.37,
+    "aed_test_commonvoice": 13.63,
+    "aed_test_librispeech": 5.05,
+    "aed_test_yodas": 11.95
+  },
+  {
+    "model": "+ prelude inj., two loops",
+    "aed_dev_voxpopuli": 7.38,
+    "aed_dev_commonvoice": 10.62,
+    "aed_dev_librispeech": 4.91,
+    "aed_dev_yodas": 14.03,
+    "aed_test_voxpopuli": 7.22,
+    "aed_test_commonvoice": 13.34,
+    "aed_test_librispeech": 5.0,
+    "aed_test_yodas": 12.59
+  },
+  {
+    "model": "+ pass emb., two loops",
+    "aed_dev_voxpopuli": 7.17,
+    "aed_dev_commonvoice": 10.76,
+    "aed_dev_librispeech": 4.68,
+    "aed_dev_yodas": 12.98,
+    "aed_test_voxpopuli": 7.29,
+    "aed_test_commonvoice": 13.34,
+    "aed_test_librispeech": 5.01,
+    "aed_test_yodas": 12.15
+  },
+  {
+    "model": "Two loops, two passes",
+    "aed_dev_voxpopuli": 7.16,
+    "aed_dev_commonvoice": 10.09,
+    "aed_dev_librispeech": 4.48,
+    "aed_dev_yodas": 11.72,
+    "aed_test_voxpopuli": 7.29,
+    "aed_test_commonvoice": 12.43,
+    "aed_test_librispeech": 4.64,
+    "aed_test_yodas": 12.47
+  }
+]

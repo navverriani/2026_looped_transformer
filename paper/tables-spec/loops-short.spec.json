@@ -1,0 +1,54 @@
+{
+  "label": "tab:loops-short",
+  "no_label_col": true,
+  "float_spec": "table",
+  "col_align": "|l|c|c|c|c|c||c|c||c|c|",
+  "columns": {
+    "model": {
+      "header": "Encoder",
+      "header_align": "l",
+      "merge": false
+    },
+    "ctc": {
+      "header": "CTC losses \\\\ after",
+      "merge": false
+    },
+    "fb": {
+      "header": "Self- \\\\ cond.",
+      "merge": false
+    },
+    "inj": {
+      "header": "Prel. \\\\ inj.",
+      "merge": false
+    },
+    "emb": {
+      "header": "Pass \\\\ emb.",
+      "merge": false
+    },
+    "n_ep": {
+      "header": "Epochs",
+      "fmt": "{:.0f}"
+    },
+    "ctc_dev_other": {
+      "header": "dev-other",
+      "group": "Greedy CTC",
+      "fmt": "{:.2f}"
+    },
+    "ctc_test_other": {
+      "header": "test-other",
+      "group": "Greedy CTC",
+      "fmt": "{:.2f}"
+    },
+    "aed_dev_other": {
+      "header": "dev-other",
+      "group": "AED+CTC",
+      "fmt": "{:.2f}"
+    },
+    "aed_test_other": {
+      "header": "test-other",
+      "group": "AED+CTC",
+      "fmt": "{:.2f}"
+    }
+  },
+  "header_rules": false
+}

@@ -1,0 +1,14 @@
+\caption{\textbf{Loops over the baseline Conformer}:
+the same 16 blocks, the same 25\,h budget.
+Loop: $4 + 8 \times 3 + 4$, 32 block applications.
+Two passes: $4 + 8 \times 2 + 4$, 24 block applications.
+Two loops: $4 + 4 \times 3 + 4 \times 3 + 4$, 32 block applications,
+with two passes $4 + 4 \times 2 + 4 \times 2 + 4$, 24 block applications.
+CTC losses after: the positions of the CTC losses, in block applications.
+Each row with $+$ adds one change to the row above it
+(self-conditioning, prelude injection, pass embedding).
+All loop encoders and the two controls without a loop share one CTC output layer,
+the baseline has one per position.
+Greedy CTC: best path of the CTC output after the last block.
+AED+CTC: joint search.
+Train time: training steps without evaluation.}

@@ -13,11 +13,7 @@ from looped_transformer_2026.configs import (
     config_aed_packed_muon,
     model_aed_dec6,
     enc_conformer_l16,
-    enc_loop_conformer_4_8x3_4,
-    enc_loop_conformer_4_8x3_4_selfcond,
-    enc_loop_conformer_4_8x3_4_selfcond_inj,
-    enc_loop_conformer_4_8x3_4_selfcond_inj_pass,
-    enc_loop_conformer_4_4x3_4x3_4,
+    enc_loop_conformer,
 )
 from looped_transformer_2026.encoder import loop_ctc_layers
 from looped_transformer_2026.loop_aed_model import loop_aed_model_def
@@ -59,30 +55,28 @@ def py():
     recog(name, model, task=task, ctc_layer=16, prefix=f"{prefix}/aed/")
 
     # 2-7: the same 16 blocks with 32 applications, 20 h each, one CTC head for all CTC losses
-    groups = enc_loop_conformer_4_8x3_4["groups"]
+    groups = enc_loop_conformer["groups"]
     at_loops = {"aux_loss_layers": loop_ctc_layers(groups, every_pass=False)}
     at_passes = {"aux_loss_layers": loop_ctc_layers(groups)}
+    selfcond = {**enc_loop_conformer, "feedback": "every_pass"}
+    inj = {**selfcond, "injection": True}
+    two_loops = [(4, 1), (4, 3), (4, 3), (4, 1)]
     for name, enc, ctc, model_def in [
         # 2: the loop, CTC after the prelude, the loop and the coda: 4, 28, 32
-        ("loopconformer-4-8x3-4", enc_loop_conformer_4_8x3_4, at_loops, None),
+        ("loopconformer-4-8x3-4", enc_loop_conformer, at_loops, None),
         # 3: CTC after every pass as well: 4, 12, 20, 28, 32
-        ("loopconformer-4-8x3-4-ctcpass", enc_loop_conformer_4_8x3_4, at_passes, None),
+        ("loopconformer-4-8x3-4-ctcpass", enc_loop_conformer, at_passes, None),
         # 4: these predictions fed back (self-conditioned CTC)
-        ("loopconformer-4-8x3-4-selfcond", enc_loop_conformer_4_8x3_4_selfcond, at_passes, loop_aed_model_def),
+        ("loopconformer-4-8x3-4-selfcond", selfcond, at_passes, loop_aed_model_def),
         # 5: and the prelude output before passes 2 and 3
-        ("loopconformer-4-8x3-4-selfcond-inj", enc_loop_conformer_4_8x3_4_selfcond_inj, at_passes, loop_aed_model_def),
+        ("loopconformer-4-8x3-4-selfcond-inj", inj, at_passes, loop_aed_model_def),
         # 6: and a learned vector per pass
-        (
-            "loopconformer-4-8x3-4-selfcond-inj-pass",
-            enc_loop_conformer_4_8x3_4_selfcond_inj_pass,
-            at_passes,
-            loop_aed_model_def,
-        ),
+        ("loopconformer-4-8x3-4-selfcond-inj-pass", {**inj, "pass_embedding": True}, at_passes, loop_aed_model_def),
         # 7: the middle as two loops of 4 blocks, CTC after the prelude, each loop and the coda: 4, 16, 28, 32
         (
             "loopconformer-4-4x3-4x3-4",
-            enc_loop_conformer_4_4x3_4x3_4,
-            {"aux_loss_layers": loop_ctc_layers(enc_loop_conformer_4_4x3_4x3_4["groups"], every_pass=False)},
+            {**enc_loop_conformer, "groups": two_loops},
+            {"aux_loss_layers": loop_ctc_layers(two_loops, every_pass=False)},
             None,
         ),
     ]:

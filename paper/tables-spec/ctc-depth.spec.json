@@ -1,0 +1,96 @@
+{
+  "label": "tab:ctc-depth",
+  "no_label_col": true,
+  "float_spec": "table*",
+  "col_align": "|l||c|c|c|c|c|c|c|c|c|c|c|c|c||c|",
+  "columns": {
+    "model": {
+      "header": "Encoder",
+      "header_align": "l",
+      "merge": false
+    },
+    "ctc_2": {
+      "header": "2",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_4": {
+      "header": "4",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_6": {
+      "header": "6",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_8": {
+      "header": "8",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_10": {
+      "header": "10",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_12": {
+      "header": "12",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_14": {
+      "header": "14",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_16": {
+      "header": "16",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_20": {
+      "header": "20",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_24": {
+      "header": "24",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_28": {
+      "header": "28",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_30": {
+      "header": "30",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_32": {
+      "header": "32",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ce": {
+      "header": "AED \\\\ CE",
+      "fmt": "{:.3f}"
+    }
+  },
+  "header_rules": false
+}

@@ -1,0 +1,74 @@
+{
+  "label": "tab:variants-depth",
+  "no_label_col": true,
+  "float_spec": "table*",
+  "col_align": "|l|c|c|c||c|c|c|c|c|c|c|c|",
+  "columns": {
+    "groups": {
+      "header": "Blocks",
+      "header_align": "l",
+      "merge": false
+    },
+    "cond": {
+      "header": "Pass \\\\ given at",
+      "merge": false
+    },
+    "init": {
+      "header": "Initial \\\\ state",
+      "merge": false
+    },
+    "bp": {
+      "header": "Backprop. \\\\ through",
+      "merge": false
+    },
+    "ctc_4": {
+      "header": "4",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_8": {
+      "header": "8",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_12": {
+      "header": "12",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_16": {
+      "header": "16",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_20": {
+      "header": "20",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_24": {
+      "header": "24",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_28": {
+      "header": "28",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    },
+    "ctc_32": {
+      "header": "32",
+      "group": "CTC loss after ... block applications",
+      "fmt": "{:.3f}",
+      "missing": ""
+    }
+  },
+  "header_rules": false
+}

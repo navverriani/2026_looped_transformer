@@ -1,0 +1,222 @@
+[
+  {
+    "model": "Conformer (baseline)",
+    "ctc_dev_voxpopuli": 7.47,
+    "ctc_dev_commonvoice": 11.53,
+    "ctc_dev_librispeech": 5.39,
+    "ctc_dev_yodas": 12.6,
+    "ctc_test_voxpopuli": 7.61,
+    "ctc_test_commonvoice": 13.71,
+    "ctc_test_librispeech": 5.47,
+    "ctc_test_yodas": 13.02
+  },
+  {
+    "model": "Conformer, relative pos.",
+    "ctc_dev_voxpopuli": 7.64,
+    "ctc_dev_commonvoice": 12.2,
+    "ctc_dev_librispeech": 5.5,
+    "ctc_dev_yodas": 12.38,
+    "ctc_test_voxpopuli": 7.84,
+    "ctc_test_commonvoice": 14.6,
+    "ctc_test_librispeech": 5.54,
+    "ctc_test_yodas": 12.23
+  },
+  {
+    "model": "Conformer, full RoPE",
+    "ctc_dev_voxpopuli": 7.42,
+    "ctc_dev_commonvoice": 11.33,
+    "ctc_dev_librispeech": 5.21,
+    "ctc_dev_yodas": 12.14,
+    "ctc_test_voxpopuli": 7.57,
+    "ctc_test_commonvoice": 13.58,
+    "ctc_test_librispeech": 5.3,
+    "ctc_test_yodas": 12.87
+  },
+  {
+    "model": "No loop, 8 CTC losses",
+    "ctc_dev_voxpopuli": 7.44,
+    "ctc_dev_commonvoice": 11.47,
+    "ctc_dev_librispeech": 5.17,
+    "ctc_dev_yodas": 12.34,
+    "ctc_test_voxpopuli": 7.58,
+    "ctc_test_commonvoice": 14.14,
+    "ctc_test_librispeech": 5.27,
+    "ctc_test_yodas": 12.22
+  },
+  {
+    "model": "+ self-cond., no loop",
+    "ctc_dev_voxpopuli": 7.55,
+    "ctc_dev_commonvoice": 11.71,
+    "ctc_dev_librispeech": 5.34,
+    "ctc_dev_yodas": 12.32,
+    "ctc_test_voxpopuli": 7.5,
+    "ctc_test_commonvoice": 14.51,
+    "ctc_test_librispeech": 5.36,
+    "ctc_test_yodas": 12.06
+  },
+  {
+    "model": "Transformer++",
+    "ctc_dev_voxpopuli": 7.89,
+    "ctc_dev_commonvoice": 13.33,
+    "ctc_dev_librispeech": 6.24,
+    "ctc_dev_yodas": 12.05,
+    "ctc_test_voxpopuli": 7.92,
+    "ctc_test_commonvoice": 15.85,
+    "ctc_test_librispeech": 6.24,
+    "ctc_test_yodas": 13.23
+  },
+  {
+    "model": "Transformer++, 30 blocks",
+    "ctc_dev_voxpopuli": 7.55,
+    "ctc_dev_commonvoice": 12.42,
+    "ctc_dev_librispeech": 5.76,
+    "ctc_dev_yodas": 13.28,
+    "ctc_test_voxpopuli": 7.6,
+    "ctc_test_commonvoice": 14.97,
+    "ctc_test_librispeech": 5.85,
+    "ctc_test_yodas": 12.61
+  },
+  {
+    "model": "Transformer++, dim. 1408",
+    "ctc_dev_voxpopuli": 7.68,
+    "ctc_dev_commonvoice": 12.85,
+    "ctc_dev_librispeech": 6.1,
+    "ctc_dev_yodas": 12.14,
+    "ctc_test_voxpopuli": 7.78,
+    "ctc_test_commonvoice": 15.27,
+    "ctc_test_librispeech": 5.94,
+    "ctc_test_yodas": 12.43
+  },
+  {
+    "model": "Loop",
+    "ctc_dev_voxpopuli": 8.16,
+    "ctc_dev_commonvoice": 13.33,
+    "ctc_dev_librispeech": 6.13,
+    "ctc_dev_yodas": 15.23,
+    "ctc_test_voxpopuli": 8.08,
+    "ctc_test_commonvoice": 15.95,
+    "ctc_test_librispeech": 6.24,
+    "ctc_test_yodas": 14.8
+  },
+  {
+    "model": "Loop, CTC after every pass",
+    "ctc_dev_voxpopuli": 7.79,
+    "ctc_dev_commonvoice": 12.58,
+    "ctc_dev_librispeech": 5.49,
+    "ctc_dev_yodas": 12.36,
+    "ctc_test_voxpopuli": 7.91,
+    "ctc_test_commonvoice": 14.98,
+    "ctc_test_librispeech": 5.61,
+    "ctc_test_yodas": 12.47
+  },
+  {
+    "model": "+ self-conditioning",
+    "ctc_dev_voxpopuli": 7.78,
+    "ctc_dev_commonvoice": 12.5,
+    "ctc_dev_librispeech": 5.55,
+    "ctc_dev_yodas": 12.32,
+    "ctc_test_voxpopuli": 7.81,
+    "ctc_test_commonvoice": 15.14,
+    "ctc_test_librispeech": 5.65,
+    "ctc_test_yodas": 11.9
+  },
+  {
+    "model": "+ prelude injection",
+    "ctc_dev_voxpopuli": 7.84,
+    "ctc_dev_commonvoice": 12.57,
+    "ctc_dev_librispeech": 5.59,
+    "ctc_dev_yodas": 12.05,
+    "ctc_test_voxpopuli": 7.88,
+    "ctc_test_commonvoice": 15.01,
+    "ctc_test_librispeech": 5.64,
+    "ctc_test_yodas": 12.68
+  },
+  {
+    "model": "+ pass embedding",
+    "ctc_dev_voxpopuli": 7.82,
+    "ctc_dev_commonvoice": 12.43,
+    "ctc_dev_librispeech": 5.51,
+    "ctc_dev_yodas": 13.48,
+    "ctc_test_voxpopuli": 7.92,
+    "ctc_test_commonvoice": 14.83,
+    "ctc_test_librispeech": 5.6,
+    "ctc_test_yodas": 13.52
+  },
+  {
+    "model": "Loop, two passes",
+    "ctc_dev_voxpopuli": 7.79,
+    "ctc_dev_commonvoice": 12.32,
+    "ctc_dev_librispeech": 5.49,
+    "ctc_dev_yodas": 12.72,
+    "ctc_test_voxpopuli": 7.81,
+    "ctc_test_commonvoice": 14.64,
+    "ctc_test_librispeech": 5.64,
+    "ctc_test_yodas": 13.86
+  },
+  {
+    "model": "Two loops",
+    "ctc_dev_voxpopuli": 8.26,
+    "ctc_dev_commonvoice": 13.7,
+    "ctc_dev_librispeech": 5.97,
+    "ctc_dev_yodas": 15.05,
+    "ctc_test_voxpopuli": 8.17,
+    "ctc_test_commonvoice": 16.28,
+    "ctc_test_librispeech": 6.02,
+    "ctc_test_yodas": 14.83
+  },
+  {
+    "model": "Two loops, CTC every pass",
+    "ctc_dev_voxpopuli": 7.66,
+    "ctc_dev_commonvoice": 12.07,
+    "ctc_dev_librispeech": 5.36,
+    "ctc_dev_yodas": 11.87,
+    "ctc_test_voxpopuli": 7.58,
+    "ctc_test_commonvoice": 14.62,
+    "ctc_test_librispeech": 5.46,
+    "ctc_test_yodas": 12.54
+  },
+  {
+    "model": "+ self-cond., two loops",
+    "ctc_dev_voxpopuli": 7.58,
+    "ctc_dev_commonvoice": 12.12,
+    "ctc_dev_librispeech": 5.44,
+    "ctc_dev_yodas": 11.92,
+    "ctc_test_voxpopuli": 7.65,
+    "ctc_test_commonvoice": 14.87,
+    "ctc_test_librispeech": 5.53,
+    "ctc_test_yodas": 11.55
+  },
+  {
+    "model": "+ prelude inj., two loops",
+    "ctc_dev_voxpopuli": 7.69,
+    "ctc_dev_commonvoice": 11.9,
+    "ctc_dev_librispeech": 5.49,
+    "ctc_dev_yodas": 13.52,
+    "ctc_test_voxpopuli": 7.62,
+    "ctc_test_commonvoice": 14.53,
+    "ctc_test_librispeech": 5.54,
+    "ctc_test_yodas": 12.05
+  },
+  {
+    "model": "+ pass emb., two loops",
+    "ctc_dev_voxpopuli": 7.62,
+    "ctc_dev_commonvoice": 12.14,
+    "ctc_dev_librispeech": 5.28,
+    "ctc_dev_yodas": 11.91,
+    "ctc_test_voxpopuli": 7.64,
+    "ctc_test_commonvoice": 14.65,
+    "ctc_test_librispeech": 5.5,
+    "ctc_test_yodas": 11.59
+  },
+  {
+    "model": "Two loops, two passes",
+    "ctc_dev_voxpopuli": 7.46,
+    "ctc_dev_commonvoice": 11.47,
+    "ctc_dev_librispeech": 5.05,
+    "ctc_dev_yodas": 12.07,
+    "ctc_test_voxpopuli": 7.61,
+    "ctc_test_commonvoice": 13.92,
+    "ctc_test_librispeech": 5.22,
+    "ctc_test_yodas": 12.06
+  }
+]

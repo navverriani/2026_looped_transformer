@@ -1,0 +1,523 @@
+\documentclass[10pt,conference,compsocconf]{IEEEtran}
+\usepackage{amsmath,amssymb,graphicx}
+\usepackage{booktabs}
+% auto-generated result tables (tables/*.tex, see README)
+\usepackage{multirow,makecell,array,adjustbox}
+\usepackage{xcolor}
+\usepackage{pifont}
+\usepackage{cite}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cleveref}  % after hyperref
+\input{figures/style}
+
+% numbers of the text from the table data (scripts/values.py): \val{<model>}{<column>}
+\input{values}
+% numbers of the Kuma and maze runs from the notes in git (scripts/notes_tables.py): \nval{<table>}{<row>}{<column>}
+\input{notes-values}
+\newcommand{\base}[1]{\val{Conformer (baseline)}{#1}}
+\newcommand{\rel}[1]{\val{Conformer, relative pos.}{#1}}
+\newcommand{\full}[1]{\val{Conformer, full RoPE}{#1}}
+\newcommand{\lp}[1]{\val{Loop}{#1}}
+\newcommand{\two}[1]{\val{Two loops}{#1}}
+\newcommand{\ctcp}[1]{\val{Loop, CTC after every pass}{#1}}
+\newcommand{\scond}[1]{\val{+ self-conditioning}{#1}}
+\newcommand{\inj}[1]{\val{+ prelude injection}{#1}}
+\newcommand{\emb}[1]{\val{+ pass embedding}{#1}}
+\newcommand{\tpp}[1]{\val{Transformer++, 30 blocks}{#1}}
+\newcommand{\tppb}[1]{\val{Transformer++}{#1}}
+\newcommand{\lptwo}[1]{\val{Loop, two passes}{#1}}
+\newcommand{\twoc}[1]{\val{Two loops, CTC every pass}{#1}}
+\newcommand{\twos}[1]{\val{+ self-cond., two loops}{#1}}
+\newcommand{\twoe}[1]{\val{+ pass emb., two loops}{#1}}
+\newcommand{\twoi}[1]{\val{+ prelude inj., two loops}{#1}}
+\newcommand{\twotwo}[1]{\val{Two loops, two passes}{#1}}
+\newcommand{\nol}[1]{\val{No loop, 8 CTC losses}{#1}}
+\newcommand{\nols}[1]{\val{+ self-cond., no loop}{#1}}
+\newcommand{\tppw}[1]{\val{Transformer++, dim. 1408}{#1}}
+\newcommand{\var}[2]{\val{variant #1}{#2}}
+\newcommand{\loq}[2]{\val{loq #1}{#2}}
+% checked by hand after a sync: the range of the gain of AED rescoring over greedy CTC on test-other
+\newcommand{\rescgain}{about 0.4 to 1.1}
+
+\newcommand{\cmark}{\ding{51}}%
+\newcommand{\xmark}{\ding{55}}%
+
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+
+\begin{document}
+
+\title{Looped Conformer Encoders for Speech\\Recognition under a Fixed Training Budget}
+
+\author{
+  \IEEEauthorblockN{Davyd Naveriani, Oleksandr Kharytonov, Taha Atlagh}
+  \IEEEauthorblockA{EPFL, Switzerland. CS-433 Machine Learning, Project 2 (ML4Science).\\
+  Hosting lab: Machine Learning and Human Language Technology Group, RWTH Aachen University, Germany}
+}
+
+\maketitle
+
+\begin{abstract}
+A looped encoder applies the same blocks several times,
+so compute per sequence grows while the number of parameters stays the same.
+We ask whether this pays off for speech recognition when the training time is fixed.
+We keep the 16 blocks of a strong Conformer encoder,
+loop the middle blocks,
+and give each of 25 encoders the same 25\,h on one GPU,
+on LibriSpeech (960\,h) and again on Loquacious (25\,000\,h).
+A plain loop is clearly worse than the Conformer without a loop
+(\lp{ctc_test_other} vs.\ \base{ctc_test_other}\,\% word error rate on test-other with greedy CTC).
+A CTC loss after every pass, self-conditioning on its prediction, and a second injection of the loop input close this gap.
+Two loops then reach \twoi{ctc_test_other}\,\% with greedy CTC
+and \twoi{aed_test_other} vs.\ \base{aed_test_other}\,\% with joint attention and CTC decoding.
+Controls without a loop show that the intermediate CTC losses explain most of the greedy gain.
+On Loquacious,
+only two loops with two passes are ahead of the baseline with greedy CTC
+(\loq{Two loops, two passes}{ctc_test} vs.\ \loq{Conformer (baseline)}{ctc_test}\,\%),
+and no loop is ahead in the joint search.
+With half the encoder parameters a loop is about 0.15 absolute behind the baseline,
+and on a maze task more passes at test time solve larger mazes than seen in training.
+\end{abstract}
+
+
+\section{Introduction}
+
+Depth in a Transformer \cite{NIPS2017_3f5ee243} usually means more blocks,
+each with its own parameters.
+Depth can also come from repetition.
+Universal Transformers \cite{dehghani2019universal} and ALBERT \cite{lan2020albert} share one block over all layers,
+deep equilibrium models \cite{bai2019deq} iterate a block to a fixed point,
+and looped Transformers \cite{giannou2023looped,yang2024looped,geiping2025recurrentdepth}
+run a group of blocks several times,
+so that compute can grow without new parameters.
+
+Speech recognition offers a natural signal for such loops.
+With intermediate CTC losses \cite{ctc,lee2021interctc},
+the encoder predicts the labels at several depths,
+and self-conditioned CTC \cite{nozaki21_interspeech} feeds this prediction back into the next layers.
+In a looped encoder,
+every pass can end with such a prediction,
+and the next pass can refine it,
+as recently shown for test-time compute scaling in \cite{kaloga2026larm}.
+
+\textbf{Problem.}
+Reported gains of looped models are mostly at equal parameters,
+where a loop simply computes more.
+In practice the scarce resource is training time,
+and every additional pass makes an epoch slower.
+A fair test has to charge the loop for this.
+We therefore ask a specific question:
+with a fixed training time on one GPU,
+does it pay to spend compute on more passes over the same blocks instead of more epochs?
+For our hosting lab this decides
+whether looping is worth adding to its speech recognition models.
+
+\textbf{Contributions.}
+(i) An encoder that loops any groups of blocks of a Conformer \cite{Gulati+Qin+:2020conformer},
+with a CTC loss after every pass, self-conditioning, prelude injection and a pass embedding (\Cref{sec:encoders}).
+(ii) A budget protocol:
+we time each exact configuration and train it for as many epochs as fit into 25\,h,
+so slower models pay with epochs (\Cref{sec:setup}).
+(iii) A study of 25 encoders on LibriSpeech and on Loquacious,
+with controls that separate the loop from its auxiliary losses (\Cref{sec:results}).
+(iv) Two complementary views:
+loops with half the encoder parameters at equal compute,
+and a maze task where the number of passes can be varied at test time (\Cref{sec:other}).
+Our main finding is sobering:
+with the right additions a loop matches a strong baseline but does not clearly beat it,
+and most of what looked like a gain of the loop comes from the intermediate losses.
+Our code and all recipes are in the repository of the project.\footnote{\url{https://github.com/navverriani/2026_looped_transformer}}
+
+
+\begin{figure*}[t]
+  \centering
+  \resizebox{0.97\textwidth}{!}{\input{figures/encoders}}
+  \caption{\textbf{Encoders over the block applications.}
+  A loop runs its blocks several times before the next blocks start.
+  Circles mark the positions of the CTC losses,
+  numbered by the block applications before them.
+  Colored arrows in the loop: what self-conditioning, prelude injection and the pass embedding add.}
+  \label{fig:encoders}
+\end{figure*}
+
+
+\section{Looped Encoders}
+\label{sec:encoders}
+
+\textbf{Baseline.}
+Our model is a joint CTC and attention-based encoder-decoder (AED) model \cite{kim2017joint,Zeyer2026TextUtilPseudoSpeechEnc}.
+Its Conformer encoder has 16 blocks of dimension 1024 after a convolutional frontend with 6$\times$ downsampling,
+and its Transformer decoder has 6 layers.
+Self-attention uses rotary positions (RoPE) \cite{su2023roformerenhancedtransformerrotary} on half of the dimensions of each head.
+CTC losses follow blocks 4, 10 and 16.
+
+\textbf{Loop.}
+A looped encoder is given by groups of blocks,
+each with a number of passes.
+Our loop $4 + 8 \times 3 + 4$ has a prelude of 4 blocks,
+a loop body of 8 blocks that runs 3 times,
+and a coda of 4 blocks.
+One run of one block is a block application:
+the same 16 blocks now give 32 block applications (\Cref{fig:encoders}).
+We name a position by the number of block applications before it.
+In the plain loop,
+CTC losses follow the prelude, the loop and the coda (positions 4, 28, 32).
+With a \textit{CTC loss after every pass},
+passes 1 and 2 get one as well (12, 20).
+All loop encoders share one CTC output layer over all positions.
+
+\textbf{Between passes.}
+Three additions change the input of a pass.
+With $h_0$ the output of the prelude and $h_{p-1}$ the output of the pass before pass $p$,
+the loop body gets
+\begin{equation*}
+  h_{p-1}
+  + \underbrace{W \operatorname{softmax}(C \, h_{p-1})}_{\text{self-conditioning}}
+  + \underbrace{[p \geq 2] \; \alpha \, h_0}_{\text{prelude injection}}
+  + \underbrace{e_p}_{\text{pass embedding}} .
+\end{equation*}
+\textit{Self-conditioning} \cite{nozaki21_interspeech} projects the CTC prediction with a linear layer $W$ and adds it,
+where $C$ is the shared CTC output layer.
+\textit{Prelude injection} adds the prelude output again before passes 2 and 3,
+with a learned scale $\alpha$ (0.5 at the start),
+so that the input is not forgotten over the passes \cite{bansal2022algorithm,geiping2025recurrentdepth}.
+A \textit{pass embedding} is one learned vector $e_p$ per pass,
+zero at the start,
+which tells the shared blocks which pass they compute.
+
+\textbf{Two loops.}
+Instead of one loop over 8 blocks,
+$4 + 4 \times 3 + 4 \times 3 + 4$ has two loops over 4 blocks each,
+again 32 block applications.
+Each loop gets its own input again before passes 2 and 3.
+Five more variants of it (pass in every normalization layer, zero initial state, no coda,
+gradients only through the last pass \cite{geiping2025recurrentdepth})
+are defined in \Cref{app:variants}.
+
+\textbf{Controls.}
+A loop with a CTC loss after every pass has more auxiliary losses than the baseline.
+To separate the two,
+we train the baseline with the 8 CTC losses of the two loops (after every second block, one shared output layer),
+without and with self-conditioning.
+We also train the Conformer with relative positions and with RoPE on the full head,
+and three Transformer++ encoders without convolution (\Cref{app:baselines}).
+
+
+\section{Experimental Setup}
+\label{sec:setup}
+
+\textbf{Data.}
+We use LibriSpeech \cite{panayotov2015librispeech} (960\,h of read speech)
+and Loquacious \cite{parcollet2025loquacious} (25\,000\,h from read, parliament, crowd-sourced and web speech),
+with 10k SentencePiece labels \cite{kudo-richardson-2018-sentencepiece} and 80-dimensional log-mel features.
+We report the word error rate (WER) on dev-other and test-other of LibriSpeech
+and on the mixed dev and test sets of Loquacious.
+
+\textbf{Training.}
+Training follows \cite{Zeyer2026TextUtilPseudoSpeechEnc} in RETURNN \cite{zeyer2018:returnn}:
+the Muon optimizer \cite{jordan2024muon} with a peak learning rate of $5 \cdot 10^{-3}$,
+SpecAugment \cite{Park2019SpecaugmentOL},
+speed perturbation,
+no dropout.
+We minimize the sum of the label-smoothed cross-entropy of the decoder and all CTC losses with scale 1 each.
+\Cref{app:repro} lists all hyperparameters.
+
+\textbf{Budget.}
+Every model trains for 25\,h on one NVIDIA H100.
+We first run the exact configuration for two epochs and time the second one,
+including evaluation.
+Each training then gets as many epochs as fit into 25\,h,
+with the learning rate schedule stretched over these epochs.
+A loop with 32 block applications needs \lp{min} to \twoe{min}\,min per epoch
+and the baseline \base{min}\,min,
+so loops train for fewer epochs (\Cref{tab:main}).
+On Loquacious one sub-epoch is 1000\,h of audio.
+
+\textbf{Search.}
+\textit{Greedy CTC} takes the best path of the CTC output after the last block.
+\textit{AED+CTC} is a joint time-synchronous search with the decoder,
+whose scale is tuned on dev-other.
+\Cref{app:decoding} adds AED rescoring.
+
+\textbf{Noise.}
+Every number is from a single training run.
+As a yardstick for run-to-run noise we use the spread between the three Conformers without a loop,
+0.06 and 0.12 absolute on dev-other and test-other with AED+CTC.
+We treat smaller differences as ties.
+
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{All loop encoders against the Conformer without a loop}, word error rate [\%], lower is better.
+  Every row is one training of 25\,h on one H100 with the same 16 blocks.
+  Rows with + add one change to the row above.
+  Block appl.: block applications per sequence.
+  (Sub-)epochs: what fits into the budget.
+  Greedy CTC: best path of the CTC output after the last block.
+  AED+CTC: joint search with the decoder.
+  Bold: best of a column.}
+  \label{tab:main}
+  \footnotesize
+  \setlength{\tabcolsep}{5.5pt}
+  \input{tables/main}
+\end{table*}
+
+
+\section{Results}
+\label{sec:results}
+
+\subsection{LibriSpeech}
+
+\textbf{A plain loop hurts, a CTC loss after every pass repairs most of it.}
+\Cref{tab:main} lists the loops and the changes on top of them.
+With twice the block applications and \lp{n_ep} instead of \base{n_ep} epochs,
+the plain loop is 0.5 absolute behind the baseline on test-other.
+A CTC loss after passes 1 and 2 improves it
+from \lp{ctc_test_other} to \ctcp{ctc_test_other}\,\% with greedy CTC
+and from \lp{aed_test_other} to \ctcp{aed_test_other}\,\% with AED+CTC.
+Only the training losses differ,
+nothing changes at search time.
+
+\textbf{Self-conditioning and prelude injection.}
+Feeding the intermediate prediction back improves the loop again,
+to \scond{ctc_test_other}\,\% (greedy CTC) and \scond{aed_test_other}\,\% (AED+CTC).
+Prelude injection adds about 0.1 with AED+CTC (\inj{aed_dev_other} and \inj{aed_test_other}\,\% on dev-other and test-other).
+A pass embedding does not help on top.
+After these steps one loop is on par with the baseline with greedy CTC
+and within 0.04 on test-other with AED+CTC.
+
+\textbf{Two loops.}
+Once every pass has a CTC loss,
+two loops over 4 blocks are better than one loop over 8
+(\twoc{ctc_test_other} vs.\ \ctcp{ctc_test_other}\,\% with greedy CTC).
+With self-conditioning and prelude injection they reach
+\twoi{ctc_dev_other} and \twoi{ctc_test_other}\,\% with greedy CTC,
+0.40 and 0.28 better than the baseline and far beyond the noise.
+With AED+CTC they reach \twoi{aed_dev_other} and \twoi{aed_test_other}\,\%
+against \base{aed_dev_other} and \base{aed_test_other}\,\%,
+ahead on dev-other and tied on test-other.
+
+\textbf{Controls: most of the greedy gain is not the loop.}
+On the baseline without a loop,
+the same 8 CTC losses with self-conditioning give \nols{ctc_dev_other} and \nols{ctc_test_other}\,\% with greedy CTC.
+Two loops with the same two additions are on par with it (\twos{ctc_dev_other} and \twos{ctc_test_other}\,\%).
+So up to this point the auxiliary losses explain the greedy gain of the loop.
+Only the last step,
+prelude injection,
+has no counterpart without a loop,
+and that run also trained for \twoi{n_ep} instead of \twos{n_ep} epochs.
+With AED+CTC both controls are 0.2 worse than the baseline on dev-other.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\columnwidth]{figures/ctc-depth.pdf}
+  \caption{\textbf{CTC loss along the depth} on the LibriSpeech cross-validation set.
+  A point is one position with a CTC loss.
+  Gray: encoders without a loop.
+  From the second pass on (positions 20 to 32) the loss is almost flat.}
+  \label{fig:ctc-depth}
+\end{figure}
+
+\textbf{What a pass adds.}
+\Cref{fig:ctc-depth} follows the CTC loss along the depth.
+In the loop with a CTC loss after every pass,
+the loss still drops from pass 1 to pass 2 (\ctcp{ctc_12} to \ctcp{ctc_20})
+and not from pass 2 to pass 3 (\ctcp{ctc_28}).
+Accordingly,
+two passes are as good as three:
+two loops with two passes get \twotwo{n_ep} epochs
+and reach \twotwo{ctc_test_other}\,\% (greedy CTC) and \twotwo{aed_test_other}\,\% (AED+CTC) on test-other.
+A Conformer without a loop reaches about the same CTC loss after 16 blocks (\base{ctc_16})
+as the best single loop after 32 block applications (\inj{ctc_32}).
+
+\textbf{What did not help.}
+Pass conditioning in every normalization layer and a zero initial state are within 0.1 of the best two loops,
+and removing the coda is worse on all four numbers.
+Gradients only through the last pass make training cheaper,
+but fail in the second loop (\var{last pass}{ctc_test_other}\,\% on test-other with greedy CTC)
+or,
+with a zero initial state,
+cost 0.5 to 0.8 absolute.
+All three Transformer++ encoders are behind all Conformers (\Cref{app:variants,app:baselines}).
+
+\subsection{Loquacious}
+
+On 25 times more and noisier data the picture is less favorable (\Cref{tab:main}, right).
+Again both loops need a CTC loss after every pass,
+without it they are about 1.1 absolute behind the baseline on test.
+Self-conditioning, prelude injection and the pass embedding now change the greedy result by about 0.1 at most.
+With three passes,
+one loop stays about 0.4 behind the baseline and two loops about 0.1.
+Only two loops with two passes,
+which get \loq{Two loops, two passes}{n_ep} instead of \loq{+ pass emb., two loops}{n_ep} sub-epochs,
+are ahead:
+\loq{Two loops, two passes}{ctc_dev} and \loq{Two loops, two passes}{ctc_test}\,\% on dev and test
+against \loq{Conformer (baseline)}{ctc_dev} and \loq{Conformer (baseline)}{ctc_test}\,\%.
+RoPE on the full head gives the baseline the same gain
+(\loq{Conformer, full RoPE}{ctc_dev} and \loq{Conformer, full RoPE}{ctc_test}\,\%),
+so the best loop ties with the best encoder without a loop.
+In the joint search no loop is ahead.
+Two loops with two passes reach \loq{Two loops, two passes}{aed_dev} and \loq{Two loops, two passes}{aed_test}\,\%
+against \loq{Conformer (baseline)}{aed_dev} and \loq{Conformer (baseline)}{aed_test}\,\% for the baseline,
+all loops with three passes are at least 0.25 behind,
+and full RoPE is best (\loq{Conformer, full RoPE}{aed_dev} and \loq{Conformer, full RoPE}{aed_test}\,\%).
+By source (\Cref{tab:loq-sources-ctc,tab:loq-sources}),
+this loop is 0.25 better than the baseline on the LibriSpeech part of test with greedy CTC,
+equal on VoxPopuli,
+and 0.2 worse on Common Voice,
+where the loops with three passes and a CTC loss after every pass lose 0.8 to 1.4,
+and 1.1 to 1.6 in the joint search.
+Gains measured on read speech alone would thus have been misleading.
+
+\subsection{Half the Parameters, and Passes at Test Time}
+\label{sec:other}
+
+\textbf{Equal compute, half the parameters.}
+A loop can also save parameters instead of adding compute.
+With $2 + 4 \times 3 + 2$ blocks,
+16 block applications come from 8 blocks,
+and the encoder has 196M instead of 389M parameters.
+Trained for 55\,h on one L40S each (\Cref{app:kuma}),
+this loop reaches \nval{kuma}{loop}{ctc_dev_other}\,\% on dev-other with greedy CTC
+against \nval{kuma}{base}{ctc_dev_other}\,\% for the baseline,
+and \nval{kuma}{larm}{ctc_dev_other}\,\% with injection, feedback and depth conditioning as in \cite{kaloga2026larm}.
+With AED+CTC it stays 0.14 to 0.25 behind (\nval{kuma}{base}{aed_dev_other}\,\% for the baseline).
+Trained with a random number of passes \cite{geiping2025recurrentdepth},
+the second pass brings most of the gain at recognition time
+(\nval{kuma-passes}{1}{dev_other}, \nval{kuma-passes}{2}{dev_other} and \nval{kuma-passes}{3}{dev_other}\,\% with one to three passes),
+and more than three passes change nothing.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\columnwidth]{figures/maze-loops.pdf}
+  \caption{\textbf{Maze task: more passes at test time solve larger mazes.}
+  A looped Transformer ($1 + 2 \times k + 1$ blocks) marks the path between two cells.
+  It is trained on $11 \times 11$ grids with $k = 10$ passes.
+  Solid: local attention and a normalized state.
+  Dotted: the same with global attention, which does not transfer to larger grids.}
+  \label{fig:maze}
+\end{figure}
+
+\textbf{When passes do help.}
+In speech recognition a third pass adds nothing.
+To see a loop where the number of passes matters,
+we use a task with a known iterative solution \cite{bansal2022algorithm}:
+marking the unique path between two cells of a maze (\Cref{app:maze}).
+A plain loop is best at exactly the number of passes of its training and degrades with more
+(100\,\% of the mazes at 4 passes, \nval{maze}{loop 11}{16}\,\% at 16).
+We traced this to the norm of the state,
+which grows linearly with the passes.
+With a normalization of the state after every pass the accuracy no longer drops,
+and with local attention the learned step transfers to larger mazes (\Cref{fig:maze}):
+on $25 \times 25$ grids,
+\nval{maze}{local 25}{10}\,\% are solved with the 10 passes of training
+and \nval{maze}{local 25}{128}\,\% with 128.
+On the maze benchmark of \cite{kim2025flexmdm},
+feeding the prediction back into the loop is again the largest single gain
+(\nval{flexmaze}{A}{k2} to \nval{flexmaze}{B}{k2}\,\% success at two subgoals),
+as self-conditioning is for speech.
+
+
+\subsection{Why Loops Do Not Pay Off Here}
+
+Three observations explain these results.
+\textit{A pass is expensive.}
+With 32 block applications an epoch takes 1.4 to 1.8 times as long,
+so the loops train for 50 to 61 epochs where the baseline gets \base{n_ep}.
+\textit{A pass adds little.}
+After the second pass the CTC loss is flat,
+and 16 distinct blocks reach about the same loss as 32 applications of these blocks in a loop.
+\textit{A decoder closes the gap.}
+On test-other,
+the greedy gain of 0.28 of two loops over the baseline shrinks to 0.03 in the joint search (\Cref{app:decoding}),
+and on Loquacious the gain of 0.13 of two loops with two passes turns into a loss of 0.02.
+In our controls the intermediate CTC losses even hurt the joint search,
+on dev-other and by 0.1 to 0.3 on Loquacious.
+What a loop adds on top of these losses,
+a second look at the same frames,
+seems to be what the attention decoder already provides.
+
+
+\section{Conclusion}
+
+Under the same 25\,h budget,
+a looped Conformer with the same 16 blocks can match the Conformer without a loop,
+but it needs a CTC loss after every pass,
+and most of its gain with greedy CTC is also obtained without a loop from the same auxiliary losses.
+Two loops with self-conditioning and prelude injection are 0.3 to 0.4 better than the baseline with greedy CTC on LibriSpeech
+and tied with it in the joint search.
+On Loquacious only two loops with two passes are ahead with greedy CTC,
+by no more than a better positional encoding gives,
+and no loop is ahead in the joint search.
+A third pass is not worth its cost in epochs:
+two passes per loop are 0.2 to 0.3 better with two loops on Loquacious and within 0.2 of three passes otherwise,
+and the loss is flat after the second pass.
+Loops do have two real merits.
+They halve the encoder parameters at a cost of about 0.15 absolute,
+and on an iterative task they turn test-time compute into accuracy on larger problems.
+For the hosting lab we therefore recommend
+not to adopt loops where training time is the limit,
+to keep them for settings where parameters or test-time compute are the limit,
+and to judge changes of the architecture on Loquacious by source and not on LibriSpeech alone.
+\textbf{Limitations.}
+All numbers are single runs,
+and the measured epoch time varies between nodes (\Cref{app:repro}).
+A comparison at equal epochs and loops over fewer blocks are the next steps.
+
+
+\section*{Ethical Risks}
+
+We identified one risk that our own results make concrete:
+\textbf{unequal recognition quality across groups of speakers.}
+Speech recognition systems are known to make about twice as many errors for some groups of speakers,
+for example for African American speakers in five commercial systems \cite{koenecke2020racial}.
+Those affected are indirect stakeholders:
+people whose speech is transcribed by a deployed system,
+in captioning, voice interfaces or the transcription of meetings and hearings,
+and who had no say in how the model was built or evaluated.
+For them a higher error rate means a service that works worse,
+and in the worst case wrong records of what they said.
+Severity is moderate for a single user and the likelihood is high,
+since architecture choices are routinely made on read speech from audio books.
+
+We evaluated this risk with the data we had.
+LibriSpeech has no information on speakers beyond gender,
+so we trained all encoders again on Loquacious and report the word error rate per source corpus (\Cref{tab:loq-sources-ctc}).
+Error rates differ by a factor of about 2.5 between sources.
+With greedy CTC the baseline has \loq{Conformer (baseline)}{ctc_test_librispeech}\,\% on read audio books
+and \loq{Conformer (baseline)}{ctc_test_commonvoice}\,\% on the crowd-sourced Common Voice recordings,
+which contain many accents and non-native speakers.
+More importantly,
+the architecture that looked best on LibriSpeech alone,
+two loops with three passes,
+is 0.8 to 1.2 absolute worse than the baseline on Common Voice
+(\loq{+ prelude inj., two loops}{ctc_test_commonvoice}\,\% with prelude injection),
+while it is on par on the read part (\loq{+ prelude inj., two loops}{ctc_test_librispeech}\,\%).
+A decision based on LibriSpeech would have made the system worse for exactly the speakers it already serves worst.
+We took this into account in two ways.
+We do not recommend loops with three passes,
+and all our conclusions rest on the mixed test set and on the per-source table and not on read speech alone.
+We could not go further:
+the corpora have no reliable speaker metadata (accent, dialect, age),
+so we cannot measure disparities per group directly,
+and we did not train with any mitigation.
+
+
+\section*{Acknowledgements}
+
+We thank Albert Zeyer for the project idea and his supervision at the hosting lab.
+We gratefully acknowledge the computing time provided
+at the NHR Center NHR4CES at RWTH Aachen University (project number p0023565),
+and the GPU hours on the Kuma cluster of EPFL SCITAS provided through the course.
+
+\bibliographystyle{IEEEtran}
+\bibliography{strings,refs}
+
+\clearpage
+\appendices
+\input{appendix}
+
+\end{document}

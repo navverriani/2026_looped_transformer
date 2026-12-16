@@ -1,0 +1,54 @@
+{
+  "label": "tab:loq-sources",
+  "no_label_col": true,
+  "float_spec": "table*",
+  "col_align": "|l||c|c|c|c||c|c|c|c|",
+  "columns": {
+    "model": {
+      "header": "Encoder",
+      "header_align": "l",
+      "merge": false
+    },
+    "aed_dev_voxpopuli": {
+      "header": "VoxPopuli",
+      "group": "dev",
+      "fmt": "{:.2f}"
+    },
+    "aed_dev_commonvoice": {
+      "header": "Common Voice",
+      "group": "dev",
+      "fmt": "{:.2f}"
+    },
+    "aed_dev_librispeech": {
+      "header": "LibriSpeech",
+      "group": "dev",
+      "fmt": "{:.2f}"
+    },
+    "aed_dev_yodas": {
+      "header": "YODAS",
+      "group": "dev",
+      "fmt": "{:.2f}"
+    },
+    "aed_test_voxpopuli": {
+      "header": "VoxPopuli",
+      "group": "test",
+      "fmt": "{:.2f}"
+    },
+    "aed_test_commonvoice": {
+      "header": "Common Voice",
+      "group": "test",
+      "fmt": "{:.2f}"
+    },
+    "aed_test_librispeech": {
+      "header": "LibriSpeech",
+      "group": "test",
+      "fmt": "{:.2f}"
+    },
+    "aed_test_yodas": {
+      "header": "YODAS",
+      "group": "test",
+      "fmt": "{:.2f}"
+    }
+  },
+  "header_rules": false
+}

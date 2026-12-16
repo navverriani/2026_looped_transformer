@@ -1,0 +1,68 @@
+[
+  {
+    "groups": "$4 + 4 \\times 3 + 4 \\times 3 + 4$",
+    "cond": "loop input",
+    "init": "loop input",
+    "bp": "all passes",
+    "n_ep": 50,
+    "ctc_dev_other": 4.65,
+    "ctc_test_other": 4.93,
+    "aed_dev_other": 4.16,
+    "aed_test_other": 4.28
+  },
+  {
+    "groups": "$4 + 4 \\times 3 + 4 \\times 3 + 4$",
+    "cond": "\\textbf{every norm}",
+    "init": "loop input",
+    "bp": "all passes",
+    "n_ep": 59,
+    "ctc_dev_other": 4.51,
+    "ctc_test_other": 4.95,
+    "aed_dev_other": 4.01,
+    "aed_test_other": 4.36
+  },
+  {
+    "groups": "$4 + 4 \\times 3 + 4 \\times 3 + 4$",
+    "cond": "loop input",
+    "init": "\\textbf{zero}",
+    "bp": "all passes",
+    "n_ep": 62,
+    "ctc_dev_other": 4.43,
+    "ctc_test_other": 4.8,
+    "aed_dev_other": 4.05,
+    "aed_test_other": 4.31
+  },
+  {
+    "groups": "\\textbf{\\boldmath$8 + 4 \\times 3 + 4 \\times 3$}",
+    "cond": "loop input",
+    "init": "loop input",
+    "bp": "all passes",
+    "n_ep": 64,
+    "ctc_dev_other": 4.76,
+    "ctc_test_other": 4.98,
+    "aed_dev_other": 4.22,
+    "aed_test_other": 4.5
+  },
+  {
+    "groups": "$4 + 4 \\times 3 + 4 \\times 3 + 4$",
+    "cond": "loop input",
+    "init": "loop input",
+    "bp": "\\textbf{last pass}",
+    "n_ep": 81,
+    "ctc_dev_other": 11.79,
+    "ctc_test_other": 11.81,
+    "aed_dev_other": 5.92,
+    "aed_test_other": 5.85
+  },
+  {
+    "groups": "$4 + 4 \\times 3 + 4 \\times 3 + 4$",
+    "cond": "loop input",
+    "init": "\\textbf{zero}",
+    "bp": "\\textbf{last pass}",
+    "n_ep": 80,
+    "ctc_dev_other": 5.25,
+    "ctc_test_other": 5.39,
+    "aed_dev_other": 4.66,
+    "aed_test_other": 4.81
+  }
+]

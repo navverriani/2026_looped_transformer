@@ -63,9 +63,9 @@ class EpochTimeJob(ReturnnTrainingJob):
             s.write("\n".join(lines or ["no torch_profile*.json written"]) + "\n")
         print("\n".join(lines))
         # Albert's rule: a pace counts only if the GPU computed nearly all the time, else the data loading held it up
-        log = open("returnn.log").read()
+        log = "".join(open(f).read() for f in sorted(glob.glob("returnn*.log")))
         computing = [float(p) / 100 for p in re.findall(r"Epoch 2: Trained .*?\(([\d.]+)% computing time", log)]
-        assert computing, "no epoch 2 summary in returnn.log"
+        assert computing, "no epoch 2 summary in the RETURNN logs"
         assert min(computing) >= self.min_computing, f"epoch 2 computing time {min(computing):.1%}, data loading bound"
         self.out_minutes.set((end - start) / 60)
 

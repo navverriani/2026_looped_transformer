@@ -1,0 +1,71 @@
+% the three encoder layouts over the block applications, with the positions of the CTC losses
+\begin{tikzpicture}[x=0.415cm, y=1cm, font=\footnotesize, text=ink]
+  % #1 from, #2 to (block applications), #3 y, #4 fill, #5 text
+  \newcommand{\seg}[5]{%
+    \path[seg=#4] (#1,#3) rectangle (#2,#3+0.72);
+    \node[align=center, font=\scriptsize] at ({(#1+#2)/2},#3+0.36) {#5};}
+  % #1 position, #2 y, #3 style
+  \newcommand{\tap}[3]{%
+    \draw[inktwo, line width=0.5pt] (#1,#2) -- (#1,#2-0.17);
+    \path[#3] (#1,#2-0.27) circle[radius=2.1pt];
+    \node[font=\scriptsize, text=inktwo] at (#1,#2-0.55) {#1};}
+  % #1 y, #2 end of the encoder
+  \newcommand{\frontdec}[2]{%
+    \node[box, font=\scriptsize, minimum height=0.72cm] (f) at (-2.3,#1+0.36) {conv.\\frontend};
+    \draw[flow] (f) -- (-0.1,#1+0.36);
+    \node[box, font=\scriptsize, minimum height=0.72cm] (d) at (#2+2.6,#1+0.36) {decoder};
+    \draw[flow] (#2+0.1,#1+0.36) -- (d);}
+
+  % baseline
+  \node[anchor=west] at (-4.0,1.05) {\textbf{Conformer} (baseline): 16 blocks, 16 block applications};
+  \frontdec{0}{16}
+  \seg{0}{4}{0}{plainfill}{4 blocks}
+  \seg{4}{10}{0}{plainfill}{6 blocks}
+  \seg{10}{16}{0}{plainfill}{6 blocks}
+  \tap{4}{0}{tapon} \tap{10}{0}{tapon} \tap{16}{0}{tapon}
+
+  % one loop, with what the later rows of the loops table add between the passes
+  \node[anchor=west] at (-4.0,-1.05) {\textbf{Loop}, $4 + 8 \times 3 + 4$: the same 16 blocks, 32 block applications};
+  \frontdec{-2.5}{32}
+  \seg{0}{4}{-2.5}{plainfill}{prelude\\4 blocks}
+  \seg{4}{12}{-2.5}{loopblue!22}{loop body, 8 blocks: pass 1}
+  \seg{12}{20}{-2.5}{loopblue!22}{the same 8 blocks: pass 2}
+  \seg{20}{28}{-2.5}{loopblue!22}{the same 8 blocks: pass 3}
+  \seg{28}{32}{-2.5}{plainfill}{coda\\4 blocks}
+  \tap{4}{-2.5}{tapon} \tap{12}{-2.5}{tapopt} \tap{20}{-2.5}{tapopt} \tap{28}{-2.5}{tapon} \tap{32}{-2.5}{tapon}
+  \foreach \x in {4, 12, 20, 28}
+    \draw[flow, draw=fbgreen, line width=0.9pt, rounded corners=2pt] (\x+0.3,-2.77) -- (\x+1.1,-2.77) -- (\x+1.1,-2.52);
+  \draw[flow, draw=injyellow, line width=0.9pt, rounded corners=2pt] (3.8,-1.78) -- (3.8,-1.45) -- (20.2,-1.45) -- (20.2,-1.76);
+  \draw[flow, draw=injyellow, line width=0.9pt] (12.2,-1.45) -- (12.2,-1.76);
+  \foreach \x/\p in {6.3/1, 14.3/2, 22.3/3} {
+    \draw[flow, draw=embmagenta, line width=0.9pt] (\x,-2.9) -- (\x,-2.52);
+    \node[font=\scriptsize, anchor=west, inner sep=1.5pt] at (\x,-2.76) {$e_\p$};}
+
+  % two loops
+  \node[anchor=west] at (-4.0,-3.75) {\textbf{Two loops}, $4 + 4 \times 3 + 4 \times 3 + 4$: the same 16 blocks, 32 block applications};
+  \frontdec{-4.8}{32}
+  \seg{0}{4}{-4.8}{plainfill}{prelude\\4 blocks}
+  \seg{4}{8}{-4.8}{loopblue!22}{loop 1\\pass 1}
+  \seg{8}{12}{-4.8}{loopblue!22}{pass 2}
+  \seg{12}{16}{-4.8}{loopblue!22}{pass 3}
+  \seg{16}{20}{-4.8}{looporange!24}{loop 2\\pass 1}
+  \seg{20}{24}{-4.8}{looporange!24}{pass 2}
+  \seg{24}{28}{-4.8}{looporange!24}{pass 3}
+  \seg{28}{32}{-4.8}{plainfill}{coda\\4 blocks}
+  \tap{4}{-4.8}{tapon} \tap{16}{-4.8}{tapon} \tap{28}{-4.8}{tapon} \tap{32}{-4.8}{tapon}
+  \tap{8}{-4.8}{tapopt} \tap{12}{-4.8}{tapopt} \tap{20}{-4.8}{tapopt} \tap{24}{-4.8}{tapopt}
+
+  % legend
+  \path[tapon] (22.4,0.78) circle[radius=2.1pt];
+  \node[anchor=west, text=inktwo] at (22.9,0.78) {CTC loss after this many block applications};
+  \path[tapopt] (22.4,0.36) circle[radius=2.1pt];
+  \node[anchor=west, text=inktwo] at (22.9,0.36) {CTC loss only with ``CTC after every pass''};
+  \path[seg=loopblue!22] (22.0,-0.21) rectangle (22.8,0.09);
+  \node[anchor=west, text=inktwo] at (22.9,-0.06) {same color: the same blocks, shared parameters};
+  \draw[flow, draw=fbgreen, line width=0.9pt] (22.0,-0.48) -- (22.8,-0.48);
+  \node[anchor=west, text=inktwo] at (22.9,-0.48) {self-conditioning: the CTC prediction, fed back};
+  \draw[flow, draw=injyellow, line width=0.9pt] (22.0,-0.90) -- (22.8,-0.90);
+  \node[anchor=west, text=inktwo] at (22.9,-0.90) {prelude injection: the prelude output again};
+  \draw[flow, draw=embmagenta, line width=0.9pt] (22.0,-1.32) -- (22.8,-1.32);
+  \node[anchor=west, text=inktwo] at (22.9,-1.32) {pass embedding: one vector per pass};
+\end{tikzpicture}
