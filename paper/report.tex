@@ -112,7 +112,7 @@ Our ablation studies isolate the contribution of self-conditioning, prelude inje
 On LibriSpeech dev-other, our best configuration uses two loops with three passes each, self-conditioning and prelude injection.
 It outperforms the Conformer baseline, reducing WER from \base{ctc_dev_other}\,\% to \twoi{ctc_dev_other}\,\% with greedy CTC decoding and from \base{aed_dev_other}\,\% to \twoi{aed_dev_other}\,\% with joint attention and CTC decoding.
 In a separate experiment, we reduce the encoder from 389M to 196M parameters. Repeating the middle four of eight blocks three times preserves the depth of 16 block applications (Appendix~\ref{app:kuma}).
-Our code and recipes are available online.\footnote{\url{https://github.com/navverriani/2026_looped_transformer}}
+Our code and recipes are available online.\footnote{\href{https://github.com/navverriani/2026_looped_transformer/tree/a773df966d44fe297e2846ff0e842d1f0926ec9d}{\nolinkurl{https://github.com/navverriani/2026_looped_transformer/commit/a773df9}}}
 
 
 \begin{figure*}[t]
@@ -275,7 +275,7 @@ We then gave the non-looped Conformer eight CTC losses and self-conditioning to 
 In a single loop, eight blocks separate successive predictions. Feeding predictions back lowers greedy test-other WER from \ctcp{ctc_test_other}\,\% to \scond{ctc_test_other}\,\%. Two shorter loops predict every four blocks and reach \twoc{ctc_test_other}\,\% even before feedback. More frequent supervision may leave less room for feedback to help.
 
 \textbf{What changes with a second loop?}
-A single loop can always return to the prelude output. The second of two loops can also draw on what the first has learned about the utterance. This distinction may explain why injection helps with two loops but slightly hurts greedy test-other WER with one. The first pass through the second loop reduces validation loss more than its next two passes combined (\Cref{fig:ctc-depth,tab:ctc-depth}).
+A single loop can always return to the prelude output. The second of two loops can also draw on what the first has learned about the utterance. This distinction may explain why injection helps with two loops but slightly hurts greedy test-other WER with one. The first pass through the second loop reduces validation loss more than its next two passes combined (\Cref{fig:ctc-depth} and \Cref{tab:ctc-depth}).
 
 \textbf{Pass embeddings.}
 Telling the encoder which pass it is on gives the lowest joint test-other WER in \Cref{tab:main} (\twoe{aed_test_other}\,\%). Yet the same change raises dev-other WER from \twoi{aed_dev_other}\,\% to \twoe{aed_dev_other}\,\%. A model selected on development data would therefore omit the embedding. Pass-specific normalization gives similarly mixed results (\Cref{tab:variants}).

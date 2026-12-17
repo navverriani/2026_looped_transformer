@@ -99,7 +99,7 @@ We also test five two-loop variants (Appendix~\ref{app:variants}), alternative p
 
 \subsection{Optimization and Evaluation}
 We use the RETURNN training recipe of~\cite{Zeyer2026TextUtilPseudoSpeechEnc,zeyer2018:returnn}.
-We compile the model and use packed tensors, bfloat16 mixed precision and CUDA graphs~\cite{Zeyer2026TextUtilPseudoSpeechEnc}.
+We compile the model and use packed tensors, bfloat16 mixed precision and CUDA graphs~\cite{Zeyer2026MeanLogMelTextInjection}.
 Both corpora use a packed audio budget of approximately 16M samples (1000\,s) per batch. The label and sequence limits above apply simultaneously.
 The average LibriSpeech batch contains about 90 sequences.
 We use Muon~\cite{jordan2024muon} with weight decay 0.0063.

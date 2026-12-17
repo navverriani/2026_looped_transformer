@@ -1,7 +1,7 @@
 # Looped Conformer encoders: report and slides
 
 - `report.tex` + `appendix.tex` -> `report.pdf`: the course report (CS-433 project 2, IEEEtran as the course template):
-  4 pages, then ethical risks, references and the appendix (reproducibility, all tables, Kuma and maze runs, AI usage).
+  4 pages, then ethical risks, references and the appendix (reproducibility, all tables, Kuma runs, AI usage).
 - `looped-transformer.tex` -> `looped-transformer.pdf`: the long status report (ICASSP style, as the text injection paper).
 - `slides.tex` -> `slides.pdf`: the same content as slides, with the same figures and tables.
 
@@ -27,7 +27,7 @@ and writes a preview manifest per table, so an incomplete table renders with `--
 `scripts/sync_tables.sh` resolves every cell again on RZ (`output/tables-data-preview`), pulls the JSON into `tables-data/`
 and calls `scripts/render.sh`:
 
-- `scripts/render_tables.py` (Albert's, unchanged): `tables-data/<name>.data.json` + `tables-spec/<name>.{spec.json,caption.tex}` -> `tables/<name>.tex`
+- `scripts/render_tables.py` (Albert's): `tables-data/<name>.data.json` + `tables-spec/<name>.{spec.json,caption.tex}` -> `tables/<name>.tex`
 - `scripts/values.py`: `tables-data/` -> `values.tex`, the numbers quoted in the text: `\val{<model>}{<column>}`
 - `scripts/plot_figures.py`: `tables-data/` -> `figures/wer-search.pdf`, `figures/ctc-depth.pdf`
 - `scripts/tables_to_pdf.sh` (Albert's): one PDF per table in `tables-pdf/`
@@ -59,5 +59,4 @@ Searches: CTC = greedy (`ctc-greedy-res.txt`), AED rescoring and joint AED+CTC s
 
 ## References
 
-`refs.bib`: entries from the thesis / ICLR / text injection bib files.
-The entries below the "added for this report" line are new and not checked against a source yet.
+`refs.bib`: entries from the thesis / ICLR / text injection bib files, and the entries added for this report.
