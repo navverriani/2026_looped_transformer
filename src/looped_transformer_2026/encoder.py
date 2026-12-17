@@ -41,13 +41,15 @@ class LoopEncoder(ConformerEncoder):
         init=None,
         backprop_passes=None,
         feedback_noise=None,
+        feedback_noise_start=1.0,
         feedback_commit=False,
         rectified=False,
         **kwargs,
     ):
         opts = dict(injection=injection, feedback=feedback, clock=clock, film=film, pass_embedding=pass_embedding)
         opts.update(pass_norm=pass_norm, init=init, backprop_passes=backprop_passes)
-        opts.update(feedback_noise=feedback_noise, feedback_commit=feedback_commit, rectified=rectified)
+        opts.update(feedback_noise=feedback_noise, feedback_noise_start=feedback_noise_start)
+        opts.update(feedback_commit=feedback_commit, rectified=rectified)
         layers = functools.partial(LoopLayers, groups=groups, **opts)
         super().__init__(in_dim, out_dim, num_layers=sum(n for n, _ in groups), sequential=layers, **kwargs)
         self.final_layer_norm = make_norm(norm, self.out_dim) if norm else None
@@ -86,6 +88,7 @@ class LoopLayers(rf.Module):
         init=None,
         backprop_passes=None,
         feedback_noise=None,
+        feedback_noise_start=1.0,
         feedback_commit=False,
         rectified=False,
     ):
@@ -110,6 +113,7 @@ class LoopLayers(rf.Module):
         # "mask" or "sample", see noisy_probs. In recog only with the config option looped_feedback_noise
         assert feedback_noise in (None, "mask", "sample") and (not feedback_noise or self.every_pass)
         self.feedback_noise = feedback_noise
+        self.feedback_noise_start = feedback_noise_start
         # feed back the hard label of confident frames, see commit_probs. In training and recog
         assert not feedback_commit or self.every_pass
         self.feedback_commit = feedback_commit
@@ -167,7 +171,7 @@ class LoopLayers(rf.Module):
         return x, i
 
     def pass_feedback(self, x, k):
-        # feedback k = 0, ..., n - 1. The noise level falls linearly from 1 to 0,
+        # feedback k = 0, ..., n - 1. The noise level falls linearly from feedback_noise_start to 0,
         # the confidence to commit a frame from 1 - 1 / n to 0, so the last feedback is all hard
         n = sum(self.passes) - 1
         noise = self.feedback_noise if self.feedback_noise and use_feedback_noise() else None
@@ -177,7 +181,8 @@ class LoopLayers(rf.Module):
         def change(probs):
             if self.feedback_commit:
                 probs = commit_probs(probs, 1.0 - (k + 1) / n)
-            return noisy_probs(probs, 1.0 - k / max(n - 1, 1), kind=noise) if noise else probs
+            level = self.feedback_noise_start * (1.0 - k / max(n - 1, 1))
+            return noisy_probs(probs, level, kind=noise) if noise else probs
 
         return self.feedback(x, change)
 

@@ -446,6 +446,9 @@ def test_feedback_noise_schedule():
     levels = [1.0 - change(ones).raw_tensor.mean().item() for change in changes]
     assert levels == pytest.approx([1.0, 0.8, 0.6, 0.4, 0.2, 0.0], abs=0.02)
     assert levels[0] == 1.0 and levels[-1] == 0.0
+    changes = recorded_feedback(True, feedback_noise_start=0.5, **opts)
+    levels = [1.0 - change(ones).raw_tensor.mean().item() for change in changes]
+    assert levels == pytest.approx([0.5, 0.4, 0.3, 0.2, 0.1, 0.0], abs=0.02)
     assert recorded_feedback(False, **opts) == [None] * 6
     assert None not in recorded_feedback(False, config={"looped_feedback_noise": True}, **opts)
     assert recorded_feedback(True) == [None] * 6
