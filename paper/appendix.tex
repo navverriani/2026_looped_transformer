@@ -17,13 +17,13 @@
 
 \subsection{Guide to the Experiments}
 
-To check a reported number, start with the saved scores. To train a model from scratch, use the corresponding Sisyphus recipe below. The two routes share the same scoring conventions.
+The saved scores let you rebuild the report without training a model. To repeat the experiments, follow the setup below and choose the H100 or L40S recipe.
 
 \begin{center}
 \footnotesize
 \begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}llr@{}}
 \toprule
-Experiment or record & Appendix & Page \\
+Topic & Appendix & Page \\
 \midrule
 \hyperref[app:variants]{Two-loop ablations} & \ref{app:variants} & \pageref{app:variants}\\
 \hyperref[app:baselines]{Non-looped baselines} & \ref{app:baselines} & \pageref{app:baselines}\\
@@ -45,7 +45,7 @@ From the repository root, run \texttt{make -C paper report} with \texttt{latexmk
 We used Python 3.12, PyTorch 2.12.1, CUDA 13 and NumPy 2.5.5. Follow the repository README to install \path{requirements.txt}, place RETURNN and Sisyphus under \path{tools/}, and clone \path{i6_core}, \path{i6_experiments} and \path{returnn_common} under \path{recipe/}. Link \path{src/looped_transformer_2026} into \path{recipe/} and configure the job engine and RETURNN path in \path{settings.py}. The commands below run from the setup root containing \path{sis}, \path{recipe/} and a writable \path{work/} directory.
 
 \textbf{Launch one study at a time.}
-The first command after the path assignment schedules all 50 H100 runs, including data preparation, timing, training and evaluation. The second launches the separate L40S study.
+After setting \texttt{R}, choose one command. The first schedules all 50 H100 runs, from data preparation through scoring. The second runs the smaller models and their baseline on the L40S.
 \begin{small}
 \begin{verbatim}
 R=recipe/looped_transformer_2026/sis_recipe
@@ -117,13 +117,8 @@ The wide Transformer++ took \tppw{hours}\,h.
 Node and run variability affected the estimates. For example, two-loop variants with full backpropagation and 32 block applications received 50 to 64 epochs on LibriSpeech.
 We therefore report epoch counts alongside WER.
 
-\textbf{Decoding and evaluation.}
-Greedy CTC uses the final encoder output without an external language model.
-For AED rescoring, we score the 64 best hypotheses from CTC beam search with the attention decoder.
-Joint decoding combines AED and CTC scores during time-synchronous search.
-We select the decoder scale on LibriSpeech dev-other or Loquacious dev and compute WER with sclite.
-We reserve the test sets for evaluation.
-Each ASR configuration has one run, so we cannot estimate variability across random seeds.
+\textbf{Evaluation.}
+We tune the decoder weight on LibriSpeech dev-other or Loquacious dev and reserve the test sets for evaluation. We score the final checkpoint with \texttt{sclite}. Appendix~\ref{app:decoding} describes how we generate and rank hypotheses.
 
 \textbf{Compute resources.}
 The main study allocates 25 GPU-hours to each of 25 configurations on each corpus, totaling 1250 GPU-hours before pilot runs and recognition.
@@ -144,23 +139,16 @@ We replace the input embedding with a separate scale and offset in every layer n
 For pass $p$, the output is $\operatorname{LN}(x)(1+\gamma_p)+\beta_p$, with both learned vectors initialized to zero.
 This changes WER only slightly relative to injection without a pass embedding.
 
-\textbf{How to start and end a loop.}
-We initialize each recurrent state to zero and inject the loop input on every pass, including the first.
-This gives \var{zero}{ctc_test_other}\,\% greedy WER on test-other.
-Another variant moves the four coda blocks into the prelude, yielding $8+4\times3+4\times3$.
-Removing the coda worsens all four reported LibriSpeech scores relative to the model with prelude injection.
+\textbf{What should the first pass receive?}
+Normally, each loop starts from its input and injects that input again from the second pass onward. Starting from zero lets us use the same injection rule on every pass. This variant reaches \var{zero}{ctc_test_other}\,\% greedy WER on test-other, slightly below the \twoi{ctc_test_other}\,\% of the strongest greedy model in \Cref{tab:main}. On dev-other, the order reverses. The difference is too small to settle the choice from a single run.
 
-\textbf{How far to propagate gradients.}
-We backpropagate only through the last pass of each loop~\cite{geiping2025recurrentdepth}, with and without zero initialization.
-This permits more epochs, but the standard initialization fails on LibriSpeech.
-\Cref{tab:variants-depth} shows where the losses diverge. At the end of the first loop the loss is still close to that of full backpropagation (\var{last pass}{ctc_16} versus \var{all additions}{ctc_16}).
-In the second loop the successive losses are \var{last pass}{ctc_20}, \var{last pass}{ctc_24} and \var{last pass}{ctc_28}, whereas full backpropagation ends at \var{all additions}{ctc_28}.
+\textbf{Where should the unshared blocks go?}
+Moving the four coda blocks into the prelude gives $8+4\times3+4\times3$. The encoder still applies 32 blocks, but now ends immediately after the second loop. All four LibriSpeech scores worsen relative to the same design with a coda. This suggests that the final unshared blocks help prepare the recurrent state for decoding.
 
-Zero initialization avoids this failure but costs 0.5 to 0.8 percentage points relative to full backpropagation with the same initialization.
-One possible explanation is that zero initialization gives every pass the same input structure.
-With standard initialization, the first pass receives a different input and lacks a direct gradient through that pass under truncation.
-We have not tested this explanation.
-On Loquacious, truncation with standard initialization increases test WER by about 0.75 points with greedy CTC and 0.6 points with joint decoding (\Cref{tab:loq-variants}).
+\textbf{Can we train faster by truncating gradients?}
+Backpropagating through only the last pass of each loop~\cite{geiping2025recurrentdepth} lets us train for more epochs. With standard initialization, truncation has little effect on the first loop. Its final loss is \var{last pass}{ctc_16}, close to \var{all additions}{ctc_16} with full backpropagation. The problem appears in the second loop, where the first pass drives the loss up to \var{last pass}{ctc_20}. Even after three passes it remains at \var{last pass}{ctc_28}, compared with \var{all additions}{ctc_28} under full backpropagation (\Cref{tab:variants-depth}).
+
+Starting from zero avoids this sharp increase. One possible reason is that the first pass now uses the same input rule as the last, where gradients are available. Full backpropagation still gives better WER. Truncation also hurts on Loquacious, although the effect is smaller (\Cref{tab:loq-variants}).
 
 \begin{figure*}[t]
   \centering
@@ -199,13 +187,57 @@ The architectures differ in several respects, so this comparison cannot isolate 
 \section{Decoding and Intermediate Predictions}
 \label{app:decoding}
 
+\subsection{From Frame Scores to a Transcript}
+
+All three methods use the final encoder output $z_1^T$. They differ in when the attention decoder can influence the choice of transcript. We use no external language model. Let $V$ be the token vocabulary, $\epsilon$ the CTC blank and $q_t(v)$ the probability of label $v$ at frame $t$.
+
+\textbf{Greedy CTC.}
+At each frame, select the most likely label and collapse the resulting alignment,
+\[
+ \hat{\pi}_t=\arg\max_{v\in V\cup\{\epsilon\}}q_t(v),
+ \qquad \hat{y}=\mathcal{B}(\hat{\pi}_1^T).
+\]
+The order of the two collapse operations matters. For example, $(a,a,\epsilon,a,b,b)$ first becomes $(a,\epsilon,a,b)$ and then $(a,a,b)$. Greedy decoding selects the most likely alignment. Several alignments can yield the same transcript, so this transcript need not have the largest total CTC probability.
+
+\subsection{Time-Synchronous Beam Search}
+
+Both AED decoding methods use a beam of 64. For a partial alignment $\pi_1^t$, let $y=\mathcal{B}(\pi_1^t)$. We score it by
+\[
+ F_t(\pi_1^t)=\sum_{i=1}^{t}\log q_i(\pi_i)
+ +\lambda\sum_{s=1}^{|y|}\log p_{\rm AED}(y_s\mid y_{<s},z_1^T).
+\]
+We fix the CTC weight at one and tune $\lambda$ on the development set. The decoder attends to the full encoder output even when the search has processed only the first $t$ frames.
+
+\textbf{Search procedure.}
+\begin{enumerate}
+\setlength{\itemsep}{0pt}
+\item Initialize the empty path with score zero and $\pi_0=\epsilon$.
+\item Extend each path by every $v\in V\cup\{\epsilon\}$ and add $\log q_t(v)$.
+\item Only when $v\ne\epsilon$ and $v\ne\pi_{t-1}$, append a token and add its weighted AED score in joint search.
+\item Keep the top 64 paths, then retain only the best path per collapsed prefix. Repeat steps 2--4 for each frame.
+\end{enumerate}
+
+\textbf{AED rescoring.}
+Run the search with $\lambda=0$ to obtain a fixed list of up to 64 transcripts. For each transcript, add its weighted AED score, including the end-of-sequence token, to the surviving CTC path score. Return the highest-scoring transcript. A prefix discarded during CTC search cannot be recovered at this stage.
+
+\textbf{Joint AED+CTC decoding.}
+Use the tuned $\lambda$ in step 3, before pruning. A prefix with weaker acoustic evidence can now survive if its next token has high probability under the decoder. After the last frame, add the weighted end-of-sequence score and return the best transcript.
+
+\subsection{Scoring and Comparison}
+
+We choose the AED weight by minimizing edit distance on the CTC candidate lists from LibriSpeech dev-other or Loquacious dev. We reuse this weight for rescoring and joint search on the corresponding test sets. After converting tokens to words, we compute corpus WER as
+\[
+ \mathrm{WER}=100\,\frac{S+D+I}{N}\,\%,
+\]
+where $S$, $D$ and $I$ count word substitutions, deletions and insertions across all utterances, and $N$ is the total reference word count.
+
 \Cref{tab:loops} extends the main comparison to all four LibriSpeech splits.
 On test-other, rescoring a CTC beam with the attention decoder reduces WER by \rescgain\ percentage points.
 Joint search yields up to another 0.3 points (\Cref{tab:decoding}). \Cref{fig:wer-search} compares the three decoding methods across encoder designs.
 The difference between the baseline and the two-loop model with prelude injection shrinks from 0.28 points with greedy decoding to 0.03 points with joint search.
 \Cref{tab:ctc-depth} lists the validation losses underlying \Cref{fig:ctc-depth}.
 
-\begin{table*}[p]
+\begin{table*}[tb]
 \centering
 \begin{minipage}[t]{\columnwidth}
   \vspace{0pt}
@@ -269,17 +301,13 @@ The difference between the baseline and the two-loop model with prelude injectio
 \section{Loquacious Results by Source}
 \label{app:loquacious}
 
-\Cref{tab:loq-loops} compares one and two loops on the mixed Loquacious evaluation sets. \Cref{tab:loq-variants} reports additional two-loop ablations, and \Cref{tab:loq-baselines} compares encoders without loops.
-Overall WER weights each source by its reference word count, so the aggregate can conceal changes on smaller sources.
+Which recordings account for the improvement on Loquacious? The mixed score weights each source by its reference word count. We report mixed scores for looped encoders (\Cref{tab:loq-loops}), additional ablations (\Cref{tab:loq-variants}) and non-looped baselines (\Cref{tab:loq-baselines}). We then compare the two-pass model with the baseline on each source.
 
-With greedy decoding, two loops with two passes each perform especially well on the LibriSpeech subset (\Cref{tab:loq-sources-ctc}).
-Leading systems differ by about 0.1 percentage points on VoxPopuli.
-On Common Voice the conventional Conformer with full RoPE has the lowest test WER.
-On YODAS several encoders improve on the baseline by 0.5 to 1.5 points, but closely related configurations can differ by more than a point on this small sample.
+\textbf{Greedy CTC.}
+The two-pass, two-loop model and the baseline tie on VoxPopuli. The looped model makes fewer errors on LibriSpeech and YODAS but more on Common Voice (\Cref{tab:loq-sources-ctc}). The largest gain comes on YODAS, where WER drops from 13.02\,\% to 12.06\,\%. This subset is small, so a few utterances can affect the ranking.
 
-With joint decoding, the baseline has the lowest Common Voice test WER (\Cref{tab:loq-sources}).
-The three-pass loops trail it by 1.1 to 2.7 points.
-On the LibriSpeech subset the baseline and the two-pass, two-loop model differ by less than 0.1 points.
+\textbf{Joint decoding.}
+The same two models come within 0.04 points on the LibriSpeech subset. On Common Voice, the baseline retains a 0.29-point lead (\Cref{tab:loq-sources}). The near tie on the full test set thus combines gains and losses on different sources.
 
 \input{tables/loq-loops}
 \input{tables/loq-variants}
@@ -341,25 +369,14 @@ Most of the WER reduction occurs between one and two passes, and the results cha
 \section{Implementation Lessons and Failure Modes}
 \label{app:negative}
 
-\textbf{Architecture.}
-A third pass did not consistently justify its training cost.
-On Loquacious, two passes per loop improved the two-loop model by roughly 0.2 to 0.3 percentage points relative to three.
-Neither input embeddings nor pass-specific normalization improved all decoding settings.
-All three Transformer++ baselines trailed the Conformer on LibriSpeech (\Cref{app:baselines}).
+\textbf{Check the data pipeline before timing a model.}
+Our first runs took almost the same time per step across model sizes. Each data loader process had started one thread per CPU core, so the processes competed for the same cores. We increased the number of processes and limited each to one thread. After this change, differences in encoder cost became visible.
 
-\textbf{Training shortcuts.}
-Truncating gradients to the last pass caused the second loop to fail on LibriSpeech with standard initialization (\Cref{app:variants}).
-Varying the pass count during training reduced throughput on Kuma (\Cref{app:kuma}).
+\textbf{Time a complete epoch.}
+Our original estimate used 500 training steps. It missed evaluation and checkpoint writing, and the same configuration took 20\,\% longer on one node than another. We now time the full second epoch. When reproducing a run, check its epoch count against the table before attributing a WER difference to the architecture.
 
-\textbf{Timing.}
-Our first estimate used 500 training steps.
-The same configuration took 20\,\% longer on one node than another, and this estimate excluded evaluation.
-Timing a complete second epoch captures evaluation and checkpoint writing, although differences between nodes remain.
-
-\textbf{Data loading.}
-Initially, models of different sizes ran at nearly identical speeds.
-A small number of data loader processes each started one thread per CPU core, limiting throughput.
-We removed the bottleneck by increasing the number of processes and restricting each to one thread.
+\textbf{Inspect intermediate losses.}
+A high WER alone tells us little about where training went wrong. With truncated gradients, the loss after the first loop looked normal. Checking each pass located the failure at the start of the second loop (\Cref{tab:variants-depth}).
 
 \section{AI Use Statement}
 \label{app:ai}

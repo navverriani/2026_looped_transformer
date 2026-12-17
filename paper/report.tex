@@ -259,30 +259,30 @@ Each loop learns its own embeddings while sharing the Conformer weights across p
 \section{Experimental Setup}
 \label{sec:setup}
 
-We train 25 configurations on each of two corpora, LibriSpeech~\cite{panayotov2015librispeech} (960\,h of read speech) and Loquacious~\cite{parcollet2025loquacious} (25\,000\,h from multiple sources).
-A pilot run determines how many epochs fit into 25\,h on one H100.
-We report WER for greedy CTC and joint AED+CTC decoding.
-\Cref{tab:main} reports WER on both corpora. Each ablation measures the change relative to the preceding configuration within its group.
-Appendix~\ref{app:repro} details the controls and training protocol.
+We evaluated looping on LibriSpeech~\cite{panayotov2015librispeech}, a standard ASR benchmark with 960\,h of read speech. To test looping on noisier recordings, we also used Loquacious~\cite{parcollet2025loquacious}, with 25\,000\,h of read and spontaneous speech.
+
+We trained and evaluated all 25 configurations ourselves on both corpora, including the baselines. For a fair comparison, we targeted 25 hours on one NVIDIA H100 per run. We set each model's epoch count using the duration of its second pilot epoch. \Cref{tab:main} reports greedy CTC and joint AED+CTC WER. See Appendix~\ref{app:repro} for architecture and training details and Appendix~\ref{app:decoding} for decoding algorithms.
 
 \section{Experimental Results}
 \label{sec:results}
 
-\subsection{Two Short Loops Improve Recognition}
+\subsection{Why Two Short Loops Work Well}
 
-In \Cref{tab:main}, two four-block loops give the lowest greedy WER on both corpora. On LibriSpeech, three passes per loop with self-conditioning and prelude injection reduce WER from \base{ctc_dev_other}\,\% to \twoi{ctc_dev_other}\,\% on dev-other and from \base{ctc_test_other}\,\% to \twoi{ctc_test_other}\,\% on test-other. On Loquacious, two passes with both mechanisms and pass embeddings reduce test WER from \loq{Conformer (baseline)}{ctc_test}\,\% to \loq{Two loops, two passes}{ctc_test}\,\%.
+On LibriSpeech dev-other, two four-block loops with self-conditioning and prelude injection reduce greedy WER from \base{ctc_dev_other}\,\% to \twoi{ctc_dev_other}\,\%, an \textbf{8.3\,\% relative reduction}. The improvement carries over to test-other, where WER falls from \base{ctc_test_other}\,\% to \twoi{ctc_test_other}\,\% (\Cref{tab:main}).
 
-\textbf{Loop placement.}
-The Conformer already outperforms all three Transformer++ baselines (\Cref{tab:baselines}), including the two of comparable size (\Cref{tab:matched}). With 16 blocks, 32 applications, self-conditioning and prelude injection, splitting one eight-block loop into two four-block loops lowers LibriSpeech test-other WER from \inj{ctc_test_other}\,\% to \twoi{ctc_test_other}\,\% with greedy CTC and from \inj{aed_test_other}\,\% to \twoi{aed_test_other}\,\% with joint decoding.
+\textbf{How much does feedback explain?}
+Our Conformer outperforms all three Transformer++ baselines (\Cref{tab:baselines}), including two of comparable size (\Cref{tab:matched}). This is consistent with earlier findings from the RWTH Aachen group. Zeyer et al.~\cite{Zeyer2026TextUtilPseudoSpeechEnc} also found a small advantage for Conformer blocks in the upper, text-level encoder.
 
-\textbf{Self-conditioning.}
-With one loop, supervising every pass reduces greedy test-other WER from \lp{ctc_test_other}\,\% to \ctcp{ctc_test_other}\,\%. Feeding the predictions back lowers it further to \scond{ctc_test_other}\,\% at the same \scond{n_ep} epochs. With two loops, predictions are already supervised every four blocks. Feedback yields a smaller gain, from \twoc{ctc_test_other}\,\% to \twos{ctc_test_other}\,\%. A non-looped encoder with eight losses and feedback reaches \nols{ctc_test_other}\,\%.
+We then gave the non-looped Conformer eight CTC losses and self-conditioning to match the two-loop model. Even without looping, it reached \nols{ctc_test_other}\,\% on test-other, recovering about two thirds of the improvement over the baseline.
 
-\textbf{Prelude injection.}
-With two loops, restoring each group's input improves all four LibriSpeech scores. Greedy dev-other WER falls from \twos{ctc_dev_other}\,\% to \twoi{ctc_dev_other}\,\% and joint test-other WER from \twos{aed_test_other}\,\% to \twoi{aed_test_other}\,\%. The second loop can revisit the first loop's refined output, a signal unavailable to a single loop. This may explain why injection helps more with two loops. The model with injection also completed \twoi{n_ep} epochs versus \twos{n_ep} without it.
+\textbf{When does feedback help most?}
+In a single loop, eight blocks separate successive predictions. Feeding predictions back lowers greedy test-other WER from \ctcp{ctc_test_other}\,\% to \scond{ctc_test_other}\,\%. Two shorter loops predict every four blocks and reach \twoc{ctc_test_other}\,\% even before feedback. More frequent supervision may leave less room for feedback to help.
+
+\textbf{What changes with a second loop?}
+A single loop can always return to the prelude output. The second of two loops can also draw on what the first has learned about the utterance. This distinction may explain why injection helps with two loops but slightly hurts greedy test-other WER with one. The first pass through the second loop reduces validation loss more than its next two passes combined (\Cref{fig:ctc-depth,tab:ctc-depth}).
 
 \textbf{Pass embeddings.}
-Adding a pass embedding gives the lowest joint test-other WER (\twoe{aed_test_other}\,\% versus \base{aed_test_other}\,\% for the baseline). On dev-other, the same change raises WER from \twoi{aed_dev_other}\,\% to \twoe{aed_dev_other}\,\%. The hidden state may already convey how far recognition has progressed. Conditioning normalization layers on the pass index also gives mixed results (\Cref{tab:variants}).
+Telling the encoder which pass it is on gives the lowest joint test-other WER in \Cref{tab:main} (\twoe{aed_test_other}\,\%). Yet the same change raises dev-other WER from \twoi{aed_dev_other}\,\% to \twoe{aed_dev_other}\,\%. A model selected on development data would therefore omit the embedding. Pass-specific normalization gives similarly mixed results (\Cref{tab:variants}).
 
 \begin{figure}[t]
   \centering
@@ -309,40 +309,41 @@ Adding a pass embedding gives the lowest joint test-other WER (\twoe{aed_test_ot
   \end{tabular*}
 \end{table}
 
-\subsection{How Many Passes Fit the Budget?}
+\subsection{When Is Another Pass Worthwhile?}
 
-With pass embeddings, two passes per loop allow \twotwo{n_ep} LibriSpeech epochs instead of \twoe{n_ep} for three. Greedy test-other WER improves from \twoe{ctc_test_other}\,\% to \twotwo{ctc_test_other}\,\%. Joint decoding favors three passes (\twoe{aed_test_other}\,\% versus \twotwo{aed_test_other}\,\%).
+We first asked whether a trained model can improve simply by running longer. In a separate experiment on Kuma (one L40S), we trained an eight-block encoder with a random number of passes~\cite{geiping2025recurrentdepth}. At the same checkpoint, the second pass reduced greedy dev-other WER from \nval{kuma-passes}{1}{dev_other}\,\% to \nval{kuma-passes}{2}{dev_other}\,\%. The third brought it to \nval{kuma-passes}{3}{dev_other}\,\%, and further passes yielded no gain on this split (\Cref{tab:kuma-passes}).
 
-To separate inference depth from training time, we vary the pass count at a single checkpoint trained with random depth~\cite{geiping2025recurrentdepth}. Greedy dev-other WER drops from \nval{kuma-passes}{1}{dev_other}\,\% to \nval{kuma-passes}{2}{dev_other}\,\% on the second pass and reaches \nval{kuma-passes}{3}{dev_other}\,\% on the third (\Cref{tab:kuma-passes}). A similar pattern appears in the single loop with per-pass supervision. Validation loss falls from \ctcp{ctc_12} to \ctcp{ctc_20} and stays at \ctcp{ctc_28} (\Cref{fig:ctc-depth,tab:ctc-depth}).
+During training, every extra pass leaves less time for other utterances. In our H100 study, the two-loop model with pass embeddings completed \twotwo{n_ep} LibriSpeech epochs with two passes and \twoe{n_ep} with three. Greedy CTC favored two passes on test-other, while joint decoding favored three.
 
-\subsection{Training Exposure on Loquacious}
+\subsection{What Changes on Loquacious?}
 
-Reducing each loop from three passes to two lets the encoder process \loq{Two loops, two passes}{n_ep} instead of \loq{+ pass emb., two loops}{n_ep} sub-epochs, an extra 16\,000 hours of audio. Greedy test WER improves from \loq{+ pass emb., two loops}{ctc_test}\,\% to \loq{Two loops, two passes}{ctc_test}\,\% and joint WER from \loq{+ pass emb., two loops}{aed_test}\,\% to \loq{Two loops, two passes}{aed_test}\,\% (\Cref{tab:loq-loops}). Greater exposure may help on this diverse corpus. Relative to the baseline, the two-pass model lowers greedy WER by 0.25 points on LibriSpeech but raises it by 0.21 on Common Voice (\Cref{tab:loq-sources-ctc}).
+With two passes instead of three, the same architecture processed 16\,000 more hours of audio and improved test WER under both decoders (\Cref{tab:loq-loops}). With greedy CTC, the three-pass model trailed the baseline. Two passes brought WER down from \loq{+ pass emb., two loops}{ctc_test}\,\% to \loq{Two loops, two passes}{ctc_test}\,\%, below the baseline of \loq{Conformer (baseline)}{ctc_test}\,\%.
+
+The choice depends in part on the recordings. Two passes beat three by 0.73 points on Common Voice but trailed by 0.47 on YODAS (\Cref{tab:loq-sources-ctc}). The best pass count for the full corpus may therefore differ from the best choice for a particular source.
 
 \subsection{Parameter Efficiency}
 \label{sec:other}
 
-At 16 block applications, repeating four of eight blocks reduces encoder size from 389M to 196M parameters. With feedback, injection and depth conditioning~\cite{kaloga2026larm}, greedy dev-other WER stays within 0.02 points of the baseline (\nval{kuma}{larm}{ctc_dev_other}\,\% versus \nval{kuma}{base}{ctc_dev_other}\,\%). Both models received 55\,h on one L40S (\Cref{tab:kuma}).
+We can also use looping to keep depth fixed while storing fewer weights. On Kuma, reusing four of eight blocks nearly halved the encoder size (389M to 196M parameters). With feedback, injection and depth conditioning~\cite{kaloga2026larm}, greedy dev-other WER stayed within 0.02 points of the baseline at 16 block applications (\Cref{tab:kuma}).
 
 \section{Conclusion and Discussion}
 
-On both corpora, our best greedy systems use two short loops. Each loop combines the previous prediction with its own initial representation. The preferred number of passes depends on the corpus and the decoder.
+Looping improved greedy recognition on both corpora. Our strongest configurations split the middle eight blocks into two loops and let each pass use both the previous prediction and the features that entered its loop.
 
-On LibriSpeech test-other, the advantage of the three-pass model without pass embeddings narrows from 0.28 points with greedy CTC to 0.03 with joint decoding (\Cref{fig:wer-search}). The attention decoder may resolve some of the same ambiguities as prediction feedback. On Loquacious, two passes deliver the best greedy result and nearly match the baseline with joint decoding (7.87\,\% versus 7.85\,\%).
+The benefit depends on how we decode. On LibriSpeech test-other, AED rescoring alone narrowed the two-loop lead from 0.28 to 0.05 points. Joint search reduced it to 0.03 (\Cref{tab:decoding} and \Cref{fig:wer-search}). The decoder may resolve some of the same ambiguities as feedback within the encoder.
 
 \textbf{Limitations and future work.}
-Limited GPU availability prevented a systematic study of how the number of loops and passes interacts with the lengths of the prelude and coda. We ran each configuration once, and faster models saw more training data. Future work should vary the prelude and coda independently at fixed depth, repeat runs across seeds and compare matched epoch counts alongside matched training budgets.
-
+Extra passes run sequentially and may slow down recognition. We did not measure inference latency. Limited GPU time allowed one run per configuration, and training exposure varied with throughput. We would repeat runs across seeds, match epoch counts and vary the number of loops and passes alongside the lengths of the prelude and coda.
 
 \section*{Ethical Risks}
 
-We found no need to collect new speech or personal information for this study. We trained and evaluated our models offline on two public ASR benchmarks and did not deploy them. For speakers whose voices appear in these corpora, the main concern is the reuse of identifiable recordings. We checked the published terms for both datasets. \href{https://www.openslr.org/12/}{OpenSLR} distributes LibriSpeech~\cite{panayotov2015librispeech} under CC BY 4.0. The \href{https://huggingface.co/datasets/speechbrain/LoquaciousSet}{Loquacious dataset card}~\cite{parcollet2025loquacious} lists CC0 for Common Voice and VoxPopuli, CC BY 3.0 for YODAS, and CC BY 4.0 for LibriHeavy, LibriSpeech and People's Speech. Our repository provides recipes and aggregate scores without redistributing recordings. Given this scope, we consider the additional privacy risk to speakers low.
+One advantage of speech recognition research is that shared public benchmarks let researchers compare systems across studies using the same recordings and reference transcripts. We used LibriSpeech and Loquacious to train and evaluate our models offline without collecting new recordings or personal information. We did not deploy the models. For speakers whose voices appear in these corpora, the main concern is the reuse of identifiable recordings. We checked the published terms for both datasets. \href{https://www.openslr.org/12/}{OpenSLR} distributes LibriSpeech~\cite{panayotov2015librispeech} under CC BY 4.0. The \href{https://huggingface.co/datasets/speechbrain/LoquaciousSet}{Loquacious dataset card}~\cite{parcollet2025loquacious} lists CC0 for Common Voice and VoxPopuli, CC BY 3.0 for YODAS, and CC BY 4.0 for LibriHeavy, LibriSpeech and People's Speech. Our repository provides recipes and aggregate scores without redistributing recordings. Given this scope, we consider the additional privacy risk to speakers low.
 
 People who rely on captions could be affected indirectly if a model were selected solely on its average WER. A missed word can change the meaning of an instruction, particularly when a listener cannot check the audio. Prior work has documented disparities in commercial ASR~\cite{koenecke2020racial}. We therefore evaluated each Loquacious source separately (\Cref{tab:loq-sources-ctc,tab:loq-sources}). With greedy decoding, our two-pass model reduces overall test WER from 8.60\,\% to 8.47\,\% but increases Common Voice WER from 13.71\,\% to 13.92\,\%. Recording conditions and vocabulary differ across sources, so this comparison cannot establish demographic disparities. Direct harm to caption users is unlikely in our offline study. Deployment would require evaluation with the intended users and recording conditions.
 
 \section*{Acknowledgements}
 
-We thank Albert Zeyer for the project idea and his supervision at the hosting lab.
+We thank Dr.~Albert Zeyer for proposing the project and supervising our work at the hosting lab. We also thank PD~Dr.~Ralf Schl\"uter for his support.
 We gratefully acknowledge the computing time provided
 at the NHR Center NHR4CES at RWTH Aachen University (project number p0023565),
 and the GPU hours on the Kuma cluster of EPFL SCITAS provided through the course.
