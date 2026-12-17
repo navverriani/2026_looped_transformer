@@ -69,7 +69,7 @@ We therefore propose a loop design that lets each pass draw on both the previous
 We study self-conditioning, prelude injection, and learned pass embeddings in one- and two-loop encoders.
 We compare 25 configurations on LibriSpeech and Loquacious with a budget of 25 GPU-hours per run.
 On LibriSpeech dev-other, two loops with self-conditioning and prelude injection reduce WER from \base{ctc_dev_other}\,\% to \twoi{ctc_dev_other}\,\% with greedy CTC decoding and from \base{aed_dev_other}\,\% to \twoi{aed_dev_other}\,\% with joint attention and CTC decoding.
-On Loquacious, two loops work better with two passes than three, and the best looped encoder performs similarly to the baseline with joint decoding.
+On Loquacious, two passes beat three with two loops, and the best looped encoder performs similarly to the baseline with joint decoding.
 \end{abstract}
 
 
