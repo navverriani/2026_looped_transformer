@@ -112,7 +112,7 @@ Our ablation studies isolate the contribution of self-conditioning, prelude inje
 On LibriSpeech dev-other, our best configuration uses two loops with three passes each, self-conditioning and prelude injection.
 It outperforms the Conformer baseline, reducing WER from \base{ctc_dev_other}\,\% to \twoi{ctc_dev_other}\,\% with greedy CTC decoding and from \base{aed_dev_other}\,\% to \twoi{aed_dev_other}\,\% with joint attention and CTC decoding.
 In a separate experiment, we reduce the encoder from 389M to 196M parameters. Repeating the middle four of eight blocks three times preserves the depth of 16 block applications (Appendix~\ref{app:kuma}).
-Our code and recipes are available online.\footnote{\href{https://github.com/navverriani/2026_looped_transformer/tree/a773df966d44fe297e2846ff0e842d1f0926ec9d}{\nolinkurl{https://github.com/navverriani/2026_looped_transformer/commit/a773df9}}}
+Our code and recipes are available online.\footnote{\href{https://github.com/navverriani/2026_looped_transformer/tree/d48a86ecc10ae62bdd7366659e728fe874acdce8}{\nolinkurl{https://github.com/navverriani/2026_looped_transformer/commit/d48a86e}}}
 
 
 \begin{figure*}[t]
