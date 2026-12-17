@@ -324,7 +324,7 @@ The choice depends in part on the recordings. Two passes beat three by 0.73 poin
 \subsection{Parameter Efficiency}
 \label{sec:other}
 
-We can also use looping to keep depth fixed while storing fewer weights. On Kuma, reusing four of eight blocks nearly halved the encoder size (389M to 196M parameters). With feedback, injection and depth conditioning~\cite{kaloga2026larm}, greedy dev-other WER stayed within 0.02 points of the baseline at 16 block applications (\Cref{tab:kuma}).
+We can also use looping to keep depth fixed while storing fewer weights. On Kuma, reusing four of eight blocks nearly halved the encoder size (389M to 196M parameters). With feedback, injection and depth conditioning~\cite{kaloga2026larm} (about 10M more), greedy dev-other WER stayed within 0.02 points of the baseline at 16 block applications (\Cref{tab:kuma}).
 
 \section{Conclusion and Discussion}
 

@@ -337,7 +337,7 @@ The same two models come within 0.04 points on the LibriSpeech subset. On Common
 \label{app:kuma}
 
 We compare a 16-block Conformer with an eight-block encoder that applies its middle four blocks three times.
-Both perform 16 block applications, but the loop uses 196M encoder parameters compared with 389M for the baseline.
+Both perform 16 block applications, but the loop uses 196M encoder parameters compared with 389M for the baseline. Prediction feedback adds about 10M.
 We apply CTC losses after each pass and after the final block.
 
 We run this comparison on a 46\,GB NVIDIA L40S on EPFL's Kuma cluster.
