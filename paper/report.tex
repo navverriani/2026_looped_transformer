@@ -65,7 +65,7 @@ We therefore propose a loop design that lets each pass draw on both the previous
 We study self-conditioning, prelude injection, and learned pass embeddings in one- and two-loop encoders.
 We compare 25 configurations on LibriSpeech and Loquacious with a budget of 25 GPU-hours per run.
 On LibriSpeech dev-other, two loops with self-conditioning and prelude injection reduce WER from \base{ctc_dev_other}\,\% to \twoi{ctc_dev_other}\,\% with greedy CTC decoding and from \base{aed_dev_other}\,\% to \twoi{aed_dev_other}\,\% with joint attention and CTC decoding.
-On Loquacious, two passes per loop work better than three, and the best looped encoder performs similarly to the baseline with joint decoding.
+On Loquacious, two passes beat three with two loops, and the best looped encoder performs similarly to the baseline with joint decoding.
 \end{abstract}
 
 
@@ -320,11 +320,11 @@ The choice depends in part on the recordings. Two passes beat three by 0.73 poin
 \subsection{Parameter Efficiency}
 \label{sec:other}
 
-We can also use looping to keep depth fixed while storing fewer weights. On Kuma, reusing four of eight blocks nearly halved the encoder size (389M to 196M parameters). With feedback, injection and depth conditioning~\cite{kaloga2026larm}, greedy dev-other WER stayed within 0.02 points of the baseline at 16 block applications (\Cref{tab:kuma}).
+We can also use looping to keep depth fixed while storing fewer weights. On Kuma, reusing four of eight blocks nearly halved the encoder size (389M to 196M parameters). With feedback, injection and depth conditioning~\cite{kaloga2026larm} (about 10M more), greedy dev-other WER stayed within 0.02 points of the baseline at 16 block applications (\Cref{tab:kuma}).
 
 \section{Conclusion and Discussion}
 
-Looping improved greedy recognition on both corpora. Our strongest configurations split the middle eight blocks into two loops and let each pass use both the previous prediction and the features that entered its loop.
+Looping beat our baseline with greedy decoding on both corpora. Our strongest configurations split the middle eight blocks into two loops and let each pass use both the previous prediction and the features that entered its loop.
 
 The benefit depends on how we decode. On LibriSpeech test-other, AED rescoring alone narrowed the two-loop lead from 0.28 to 0.05 points. Joint search reduced it to 0.03 (\Cref{tab:decoding} and \Cref{fig:wer-search}). The decoder may resolve some of the same ambiguities as feedback within the encoder.
 
