@@ -42,11 +42,12 @@ class LoopEncoder(ConformerEncoder):
         backprop_passes=None,
         feedback_noise=None,
         feedback_commit=False,
+        rectified=False,
         **kwargs,
     ):
         opts = dict(injection=injection, feedback=feedback, clock=clock, film=film, pass_embedding=pass_embedding)
         opts.update(pass_norm=pass_norm, init=init, backprop_passes=backprop_passes)
-        opts.update(feedback_noise=feedback_noise, feedback_commit=feedback_commit)
+        opts.update(feedback_noise=feedback_noise, feedback_commit=feedback_commit, rectified=rectified)
         layers = functools.partial(LoopLayers, groups=groups, **opts)
         super().__init__(in_dim, out_dim, num_layers=sum(n for n, _ in groups), sequential=layers, **kwargs)
         self.final_layer_norm = make_norm(norm, self.out_dim) if norm else None
@@ -86,6 +87,7 @@ class LoopLayers(rf.Module):
         backprop_passes=None,
         feedback_noise=None,
         feedback_commit=False,
+        rectified=False,
     ):
         super().__init__()
         layers = list(layers)
@@ -100,6 +102,10 @@ class LoopLayers(rf.Module):
                     for name, m in list(vars(layer).items()):
                         if isinstance(m, rf.LayerNorm):
                             setattr(layer, name, PassLayerNorm(m, passes=k))
+        # averaged loop state as in the Rectified Looped Transformer (https://arxiv.org/abs/2611.16265):
+        # state += (output of pass k - state) / (passes - k), k = 0, ..., the output of the last pass is kept as it is
+        assert not rectified or feedback in (None, "prelude", "every_pass")
+        self.rectified = rectified
         self.every_pass = feedback == "every_pass"
         # "mask" or "sample", see noisy_probs. In recog only with the config option looped_feedback_noise
         assert feedback_noise in (None, "mask", "sample") and (not feedback_noise or self.every_pass)
@@ -124,24 +130,29 @@ class LoopLayers(rf.Module):
         i = 0
         inner = None if self.prelude or self.every_pass else self.feedback
         opts = dict(feedback=inner, guess=None, spatial_dim=spatial_dim)
+        pass_opts = dict(opts=opts, collected_outputs=collected_outputs)
         for g, (group, passes) in enumerate(zip(self.groups, self.passes)):
-            start = x
+            start, states = x, []
             no_grad = passes - min(self.backprop_passes or passes, passes)
             for p in range(passes):
                 if p < no_grad:
                     with rf.stop_gradient_scope():
-                        x, i = self.one_pass(x, start, g, group, p, i, opts=opts, collected_outputs=collected_outputs)
+                        x, i = self.one_pass(x, start, states, g, group, p, i, **pass_opts)
                 else:
-                    x, i = self.one_pass(x, start, g, group, p, i, opts=opts, collected_outputs=collected_outputs)
+                    x, i = self.one_pass(x, start, states, g, group, p, i, **pass_opts)
             if g == 0 and self.prelude:
                 opts["guess"] = self.feedback(x)
         return x
 
-    def one_pass(self, x, start, g, group, p, i, *, opts, collected_outputs):
+    def one_pass(self, x, start, states, g, group, p, i, *, opts, collected_outputs):
         passes = self.passes[g]
         f = self.pass_feedback(x, sum(self.passes[:g]) + p - 1) if self.every_pass and i > 0 else None
         if self.init and passes > 1 and p == 0:
             x = self.inputs[f"group{g}"].initial(x)
+        if self.rectified:
+            if p > 0:
+                x = states[-1] + (x - states[-1]) * (1.0 / (passes - p + 1))
+            states.append(x)
         if f is not None:
             x = x + f
         if passes > 1:

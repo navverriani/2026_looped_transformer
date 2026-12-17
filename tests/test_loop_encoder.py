@@ -484,6 +484,7 @@ def test_feedback_commit_schedule():
         dict(feedback_noise="sample"),
         dict(feedback_commit=True),
         dict(feedback_noise="mask", feedback_commit=True),
+        dict(rectified=True),
     ],
 )
 def test_aed_train_step_feedback_change(opts):
@@ -493,3 +494,41 @@ def test_aed_train_step_feedback_change(opts):
         attach_posterior_feedback(model, layers=model.encoder.layers, ctc_output_layer=model.enc_aux_logits_6)
         train_step(model, aux)
         assert model.feedback_proj.weight.raw_tensor.grad.abs().sum() > 0
+
+
+class Affine(Identity):
+    def __call__(self, x, *, spatial_dim):
+        return x * 2.0 + 1.0
+
+
+def test_rectified():
+    feat, time = Dim(3, name="feat"), Dim(5, name="time")
+    x = rf.random_normal([time, feat])
+    groups = [(1, 1), (1, 4), (1, 1)]
+
+    def layers(**opts):
+        return LoopLayers([Identity(feat), Affine(feat), Identity(feat)], groups=groups, **opts)
+
+    def expected(injection=0.0, feedback=0.0):
+        start = state = x.raw_tensor
+        h = (state * (1.0 + feedback)) * 2.0 + 1.0
+        outs = [h]
+        for k in range(3):
+            eta = 1.0 / (4 - k)
+            state = (1.0 - eta) * state + eta * h
+            h = (state + feedback * h + injection * start) * 2.0 + 1.0
+            outs.append(h)
+        return outs
+
+    out = {}
+    y = layers(rectified=True)(x, spatial_dim=time, collected_outputs=out)
+    for i, h in enumerate(expected()):
+        assert torch.allclose(out[str(i + 1)].raw_tensor, h)
+    assert torch.allclose(y.raw_tensor, expected()[-1])
+    both = layers(rectified=True, injection=True, feedback="every_pass")
+    both.feedback = lambda v: v * 0.3
+    y = both(x, spatial_dim=time).raw_tensor
+    assert torch.allclose(y, expected(injection=0.5, feedback=0.3)[-1] * 1.3)
+    a = LoopLayers([Affine(feat) for _ in range(2)], groups=[(1, 1), (1, 1)], rectified=True)
+    b = LoopLayers([Affine(feat) for _ in range(2)], groups=[(1, 1), (1, 1)])
+    assert torch.equal(a(x, spatial_dim=time).raw_tensor, b(x, spatial_dim=time).raw_tensor)
