@@ -10,10 +10,11 @@ path is a sequence.
 
 ## Summary (2026-11-29, updated 2026-11-30)
 
-State 2026-12-12 (re-noising, D with fixed loops, 40k steps with 3 seeds, a correction, what is running):
-`taha_flexmaze_README.md` and the last three sections. In short: the "as good as MDM with 20x fewer block
+State 2026-12-15 (re-noising, D with fixed loops, 40k steps with 3 seeds, insertion, a larger maze, a correction):
+`taha_flexmaze_README.md` and the last four sections. In short: the "as good as MDM with 20x fewer block
 applications" below holds against the paper's sampler; with re-noising for both, D and MDM are equal at equal block
-applications, D with half the parameters.
+applications, D with half the parameters. Insertion solves the detours; on a 61x61 maze D and MDM drop, insertion
+does not.
 
 Setup as the paper as far as it is described: one 41x41 maze, K = 2 / 7 / 12 subgoals, 15k start-goal pairs per K,
 5% held out, success rate. Not described in the paper, so ours differs: the paths (BFS shortest path; the paper's
@@ -836,3 +837,188 @@ same within 0.1 except K=7 with 8: 99.6):
   input are only a part of the problem. The rest: with subgoals on detours the shortest path through them is a chain
   of shortest segments, and the canvas position of each subgoal is the sum of the segment lengths before it, which a
   fixed canvas has to get exactly right (interpretation, not tested). Insertion never needs a position.
+
+### A larger maze, 61x61 (notebooks big-e/f on Kaggle 2026-12-12/13, D on the Mac 2026-12-14/15)
+
+`--exp big` (`GROUPS["big"]`), `FLEXMAZE_CELLS=30` (`TrainConfig.maze_cells=30`; the token ids are fixed at import,
+so `main` runs such an experiment in a new process with the variable set). The same benchmark on a 61x61 grid (30x30
+cells) instead of 41x41: 2465 free cells instead of 1092, the longest shortest path 117 instead of 79 cells; canvas
+117 without detours and 192 with (99.5% of the detour paths have at most 179 cells; at 41x41: 125 of 128). Everything
+else as before (15k pairs per K, 5% held out, `dedup_val`, 20k steps, the same models); the larger vocabulary makes
+the models larger: D and insertion 6.11M parameters, MDM 9.84M. Seed 0 and 1 for MDM and insertion (Kaggle 2x T4);
+D only seed 0, trained on the Mac (Apple M4, MPS) with the same code and configuration, because:
+
+- **D crashed on Kaggle** (all 4 runs, after the training): CUDA out of memory in the evaluation. `forward(decode_at=
+  ...)` kept the self-conditioning logits of every loop although only `return_intermediate` needs them: with 64 loops,
+  63 x 128 x 192 x 3722 floats, about 14 GB. Fixed (`model.py`: kept only with `return_intermediate`; `train.py`:
+  `model.pt` saved before the evaluation, so a crash there does not lose the training). The same evaluation now needs
+  about 4 GB. At 41x41 it fit (about 4 GB before the fix).
+- The rerun on Kaggle was refused: the weekly GPU quota (30 h) was used up by notebooks A, B, C, big-e and big-f.
+
+Training time: on the T4, MDM 77-78 min without / 125-126 min with detours, insertion 112-114 / 178-181 min, D (the
+crashed runs) 134 / 216-222 min, so D needs 1.7x the time per step of MDM here (1.4x at 41x41). On the Mac D took 7.8 h
+(of which about 1 h asleep) / 9.5 h. Data generation with detours: 8 min.
+
+Success in % on the held-out pairs, K = 2 / 7 / 12, seed 0 for every model (the same data per seed; MDM and insertion
+seed 1 in brackets). Block applications per generated path as before:
+
+Without detours:
+
+| Model, decoding | Block applications | K=2 | K=7 | K=12 |
+|---|---|---|---|---|
+| MDM, 1 step | 10 | 12.3 (12.9) | 20.7 (24.4) | 21.9 (27.7) |
+| D, one pass, 64 loops | 130 | 31.6 | 52.7 | 67.1 |
+| D, warm1-32 | 128 | 68.4 | 79.6 | 81.3 |
+| MDM, 32 steps | 320 | 61.2 (61.9) | 74.7 (73.9) | 76.3 (81.3) |
+| D, cold4r-32 | 320 | 66.9 | 80.0 | 84.5 |
+| D, warm1-128 | 512 | 76.7 | 86.1 | 89.6 |
+| MDM, 256 steps | 2560 | 67.9 (69.7) | 80.4 (81.1) | 84.0 (84.3) |
+| MDM, confrn-32 | 320 | 83.2 (80.3) | 88.7 (90.9) | 90.7 (92.4) |
+| D, cold4rn-32 | 320 | 83.9 | 92.1 | 93.7 |
+| MDM, confrn-64 | 640 | 84.3 (84.1) | 91.9 (91.9) | 93.9 (92.7) |
+| D, cold4rn-64 | 640 | 86.0 | 93.5 | 95.5 |
+| **Insertion, looped** | 47-72 (4.7-7.2 passes) | **97.6** (97.7) | **99.2** (99.1) | **99.9** (99.7) |
+| 41x41, 3 seeds: D cold4rn-32 / MDM confrn-32 / insertion (seed 0) | 320 / 320 / 39-62 | 93.2 / 94.0 / 98.4 | 98.5 / 97.8 / 99.9 | 99.0 / 99.0 / 99.7 |
+
+With detours:
+
+| Model, decoding | Block applications | K=2 | K=7 | K=12 |
+|---|---|---|---|---|
+| D, one pass, 64 loops | 130 | 0.1 | 0.4 | 0.0 |
+| MDM, 32 steps | 320 | 46.7 (44.7) | 20.0 (24.3) | 19.6 (14.4) |
+| D, cold4r-32 | 320 | 50.0 | 25.6 | 22.0 |
+| D, warm1-64 | 256 | 37.3 | 32.7 | 30.7 |
+| D, warm1-128 | 512 | 65.5 | 43.5 | 38.4 |
+| MDM, 256 steps | 2560 | 55.9 (55.5) | 25.6 (27.5) | 19.7 (21.1) |
+| MDM, confrn-32 | 320 | 65.3 (65.3) | 36.7 (34.8) | 28.7 (22.7) |
+| D, cold4rn-32 | 320 | 66.8 | 34.3 | 29.5 |
+| MDM, confrn-64 | 640 | 74.5 (73.3) | 38.8 (35.9) | 30.7 (25.6) |
+| D, cold4rn-64 | 640 | 71.7 | 39.1 | 29.9 |
+| **Insertion, looped** | 50-72 (5.0-7.2 passes) | **99.5** (99.5) | **99.1** (99.2) | **100.0** (99.6) |
+| 41x41, 3 seeds: D cold4rn-64 / MDM confrn-64 / D warm1-128 | 640 / 640 / 512 | 87.9 / 88.6 / 91.4 | 57.1 / 52.9 / 64.8 | 50.9 / 44.4 / 60.0 |
+
+- **The fixed-canvas models lose much on the larger maze, insertion does not.** Without detours the best decoder of
+  D and MDM drops from 93-94 to 84-86% at K=2; with detours from 44-51 to 30% at K=12. Insertion stays at 97.6-100%
+  with and without detours (4.7-7.2 passes on average, fewer at larger K; about one more than at 41x41 (3.9-6.3); a few paths at K=2/7 hit the limit of 16 passes).
+- Insertion with detours (seed 0, local `path_lengths.py`): the successes are exactly the shortest path through the
+  subgoals in 73 / 86 / 91% (41x41: 80 / 90 / 94%), on average 3 / 1 / 0% longer; the evaluated target is 38% longer
+  at K=2. As before it finds the shortest path through the subgoals, not the sampled detour.
+- **D is at least as good as MDM.** With re-noising at equal block applications D is 1.6-1.7 points above MDM seed 0
+  without detours (within the seed range of MDM, 0-3 points) and equal with detours. Without re-noising the gap is
+  larger than at 41x41: D warm1-128 (512 block applications) is 6-9 points above MDM with 256 steps (2560) without
+  detours and 10-19 points with detours. With detours D warm1-128 is the best fixed-canvas decoder at K=7/12 (43.5 /
+  38.4 vs. at most 38.8 / 30.7 for MDM), as at 41x41. One seed of D only.
+- **20k steps are less converged here.** MDM with 1 step: 12-28% (41x41: 50-78%); the training loss at the end
+  (one batch, noisy) MDM 0.011-0.020 without detours vs. 0.003 at 41x41, D 0.006-0.012 (T4 and Mac). The models have
+  to learn a maze with 2.3x the cells from paths alone (the maze is not an input) in the same number of steps. Part of
+  the drop is therefore probably training budget, not the method; not tested (longer training did not fit in the
+  GPU quota).
+- D seed 0 was trained on another device than the others (Mac vs. T4); the crashed T4 runs of D had training losses
+  like the Mac run, so a large hardware effect is unlikely, but it is not measured.
+- Results: `~/Documents/looped_transformer/kaggle/results_big_2026-12-13/` (Kaggle) and
+  `results_big_local_2026-12-14/` (D), with checkpoints, not in the repo.
+
+### Final test with a fixed training time (`--exp budget`, on my Mac, started 2026-12-16 17:14)
+
+All comparisons above are at an equal number of training steps (20k or 40k), but a training step of D takes 1.4x
+the time of one of MDM. The ASR report compares every model at the same training budget instead (25 h on one H100).
+This test applies the same protocol to the maze benchmark, for the main comparisons of looped models against models
+without a loop. Kaggle was not possible (weekly GPU quota used up until 2026-12-19), so everything runs on the GPU of
+my Mac (Apple M4, MPS), one run after the other.
+
+Protocol, as in the ASR report:
+
+- **The same fixed training time for every model: 2.5 h** on the same GPU. The learning rate schedule (500 warm-up
+  steps, then cosine to 0) is stretched over the time instead of the steps; the number of steps is what fits into
+  the budget (`TrainConfig.budget_seconds`). Difference to the ASR report: there the epochs were set from the
+  measured time of one epoch, and the trainings then took 19.5-24.2 h; here the time itself is the limit, so every
+  model trains exactly 2.5 h. A short measurement would overestimate the speed here, because the MacBook Air has no
+  fan and slows down under sustained load. The training clock is `time.monotonic()` (on macOS `mach_absolute_time`,
+  which stops while the computer sleeps), so a closed lid pauses a run without using its time. A first start (15:44)
+  was stopped after 1.5 h for this reason: the lid was closed for 36 min and the wall clock counted it.
+- The same hyperparameters as all earlier runs of the same model, no tuning per model; evaluated with the EMA
+  weights at the end of the training (no checkpoint selection).
+- Every model is trained once, all with the same data: seed 3, so held-out pairs that no earlier decision has seen.
+- **Four numbers per model**, as greedy CTC and AED+CTC on dev and test in the ASR report: two decoders x two halves
+  of the held-out pairs (dev: even positions, test: odd positions; their order is random; about 375 pairs per K and
+  half, pooled over K = 2 / 7 / 12). The decoders are fixed in advance, at the same generation compute for the
+  looped model and MDM: one pass (10 block applications: D with 4 loops, MDM with 1 step) and 32 steps with
+  re-noising (320: D `cold4rn-32`, MDM `confrn-32`). Insertion: at most 8 and 16 passes. All other evaluated
+  decoders per K in a second table.
+
+Runs (`GROUPS["budget"]`), in this order:
+
+| Run | Data | Model | Parameters | Seconds per step (first minute) |
+|---|---|---|---|---|
+| `flex-insert-loop-det-budget` | with detours | insertion, looped (A + self-cond., 4 loops) | 4.5M | 0.70 |
+| `flex-insert-deep-det-budget` | with detours | insertion, 10 blocks, no loop | 8.8M | 0.56 |
+| `flex-loopdiff-xy-reg-sc-rndk-dd-budget` | without detours | D (random 2-12 loops in training) | 4.5M | 0.49 |
+| `flex-mdm-xy-reg-dd-budget` | without detours | MDM, 10 blocks, no loop | 8.8M | 0.35 |
+| `flex-loopdiff-xy-reg-sc-dd-budget` | without detours | D with fixed 4 loops in training | 4.5M | 0.45 |
+
+At these speeds about 13k / 16k / 18k / 26k / 20k steps fit into 2.5 h (fewer if the Mac slows down).
+
+Code: `TrainConfig.budget_seconds`, `evaluate` (dev and test halves), `budget_table` and `GROUPS["budget"]` in
+`train.py`; a restart skips the runs that are done. Run: `PYTHONPATH=src python -m
+looped_transformer_2026.flexmaze.train --exp budget --device mps --out <dir>` (I ran each run in its own process
+with a frozen copy of `src/`, identical to the committed code). Results in the repo:
+`experiment_notes/taha_budget_results/` (`results.json` per run, `budget_table.md`); figure
+`taha_paper/figs/budget.pdf` from `taha_paper/plot_budget.py`.
+
+#### Results (all five runs finished 2026-12-17 09:41)
+
+Every run trained exactly 2.50 h. Success in %, pooled over K = 2 / 7 / 12; dev and test have 1125 held-out pairs each
+(375 per K). One pass = 10 block applications, 32 steps with re-noising = 320 (the same for D and MDM).
+
+Four numbers per model, without detours:
+
+| Model | Parameters | Steps in 2.5 h | Seconds per step | One pass: dev / test | 32 steps, re-noising: dev / test |
+|---|---|---|---|---|---|
+| D, fixed 4 loops in training | 4.5M | 18989 | 0.47 | **73.2 / 75.3** | 96.9 / 96.2 |
+| D, random 2-12 loops in training | 4.5M | 15828 | 0.57 | 66.7 / 65.6 | 95.1 / 96.1 |
+| MDM, 10 blocks, no loop | 8.8M | 23891 | 0.38 | 68.9 / 70.2 | **97.2** / 96.2 |
+
+Insertion, with detours (at most 8 / 16 passes, both reach the same):
+
+| Model | Parameters | Steps in 2.5 h | Seconds per step | 8 passes: dev / test | 16 passes: dev / test |
+|---|---|---|---|---|---|
+| Insertion, looped (4 loops) | 4.5M | 10957 | 0.82 | 99.5 / 98.6 | 99.5 / 98.6 |
+| Insertion, 10 blocks, no loop | 8.8M | 13940 | 0.65 | 99.1 / 99.0 | 99.2 / 99.0 |
+
+All decoders per K (dev and test together, 750 pairs per K), success in %, K = 2 / 7 / 12:
+
+| Model, decoding | Block applications | D, fixed loops | D, random loops | MDM |
+|---|---|---|---|---|
+| One pass (D: 4 loops, MDM: 1 step) | 10 | 53.7 / 82.8 / 86.1 | 44.4 / 72.8 / 81.2 | 51.7 / 75.3 / 81.6 |
+| D: one pass, 16 loops | 34 | 58.1 / 82.9 / 89.5 | 53.3 / 85.1 / 92.4 | |
+| D: one pass, 64 loops | 130 | 58.1 / 82.5 / 89.5 | 53.3 / 85.2 / 92.1 | |
+| 8 steps, re-noising | 80 | 84.4 / 95.7 / 97.2 | 80.7 / 93.7 / 97.1 | 85.7 / 96.1 / 96.8 |
+| D: warm1-32 (32 steps of one loop) | 128 | 87.7 / 95.6 / 96.5 | 83.6 / 96.4 / 97.6 | |
+| 16 steps, re-noising | 160 | 91.7 / 97.7 / 98.8 | 90.7 / 95.7 / 96.8 | 92.3 / 96.9 / 98.7 |
+| 32 steps, re-noising | 320 | 93.6 / 97.3 / 98.7 | 91.3 / 96.8 / 98.7 | 92.8 / 98.3 / 98.9 |
+| MDM: 32 steps, the paper's sampler | 320 | | | 85.2 / 94.7 / 95.7 |
+| D: warm1-128 | 512 | 90.8 / 95.6 / 97.1 | 85.9 / 96.3 / 98.1 | |
+| MDM: 256 steps, the paper's sampler | 2560 | | | 86.8 / 95.1 / 97.7 |
+
+Insertion per K (16 passes): looped 99.1 / 98.1 / 99.9, no loop 99.2 / 98.8 / 99.3.
+
+What it shows, and how sure it is (one run per model, so the dev / test halves show the noise of the evaluation, not
+of the training; the standard error of one half is about 0.6 points at 96% and 1.4 points at 70%):
+
+- **At the same training time the looped model (4.5M) is as good as MDM (8.8M) with re-noising**: 96.9 / 96.2 vs.
+  97.2 / 96.2 at 320 block applications, although MDM does 26% more steps in the 2.5 h. The differences are within
+  the evaluation noise and within the spread over seeds of the earlier runs (1-3 points). Sure.
+- **At low generation compute D is as good as MDM with the paper's sampler at 20x fewer block applications**: D with
+  warm1-32 (128) 93.3% pooled, MDM with 256 steps (2560) 93.2%. Sure, as in the step-based runs above.
+- **In one pass D with fixed loops is 4-5 points better than MDM** on both halves (73.2 / 75.3 vs. 68.9 / 70.2).
+  Less sure: one run each, and one-pass numbers varied up to 11 points between seeds earlier (A).
+- **Random loops in training do not pay off at a fixed time**: a step costs 20% more (0.57 vs. 0.47 s), so 17% fewer
+  steps; one pass is 6-10 points lower, with re-noising 0-2 points lower (within the noise). More loops at test
+  time (16) help the model trained with random loops more (to 76.9% pooled, about equal to fixed loops with 16),
+  as expected from the earlier runs. Fairly sure for one pass.
+- **Insertion solves the case with detours also at a fixed time**: 98.6-99.5% for both. Looped (4.5M) and no loop
+  (8.8M) are equal within 1 point, although the looped model does 21% fewer steps. At the ceiling, so this cannot
+  separate the two.
+- Caveats: the MacBook Air has no fan, the seconds per step at the end are 5-17% above those of the first minute
+  (the slowdown is not the same for every run); part of the runs were on battery power. The lid was closed during
+  the run of D with random loops (23:11-02:06); the monotonic clock paused, the run still trained 2.50 h.

@@ -1,0 +1,225 @@
+{
+  "name": "flex-mdm-xy-reg-dd-budget",
+  "num_params": 8776082,
+  "train_seconds": 9000.305958541983,
+  "steps_done": 23891,
+  "device": "mps",
+  "eval_seconds": 1338.5703260829905,
+  "canvas_len": 79,
+  "model": {
+    "dim": 256,
+    "num_heads": 8,
+    "ff_mult": 4,
+    "num_prelude": 1,
+    "num_shared": 8,
+    "num_coda": 1,
+    "num_loops": 1,
+    "injection": false,
+    "state_norm": false,
+    "rope_base": 10000.0,
+    "structured_emb": true,
+    "dropout": 0.1,
+    "self_cond": false
+  },
+  "train": {
+    "pairs_per_k": 15000,
+    "val_frac": 0.05,
+    "steps": 1000000000,
+    "batch_size": 64,
+    "lr": 0.0005,
+    "weight_decay": 0.01,
+    "warmup_steps": 500,
+    "grad_clip": 1.0,
+    "ema_decay": 0.999,
+    "aux_weight": 0.0,
+    "min_train_loops": null,
+    "max_train_loops": null,
+    "num_backprop": null,
+    "dedup_val": true,
+    "paths_per_pair": 1,
+    "max_path_len": null,
+    "mdm_eval_steps": [
+      1,
+      32,
+      256
+    ],
+    "mdm_conf_steps": [],
+    "gen_eval": [
+      "confrn-8",
+      "confrn-16",
+      "confrn-32"
+    ],
+    "mode": "mdm",
+    "canonical_targets": false,
+    "maze_cells": 20,
+    "budget_seconds": 9000.0,
+    "insert_middle_prob": 0.5,
+    "mdm_t_min": 0.02,
+    "mdm_steps": 256,
+    "eval_loops": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      24,
+      32
+    ],
+    "seed": 3
+  },
+  "results": {
+    "2": {
+      "argmax-1": {
+        "success": 0.5173333333333333,
+        "bfs_path": 0.49066666666666664,
+        "success_dev": 0.49066666666666664,
+        "success_test": 0.544,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "argmax-32": {
+        "success": 0.852,
+        "bfs_path": 0.7853333333333333,
+        "success_dev": 0.8373333333333334,
+        "success_test": 0.8666666666666667,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "argmax-256": {
+        "success": 0.868,
+        "bfs_path": 0.7933333333333333,
+        "success_dev": 0.848,
+        "success_test": 0.888,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "confrn-8": {
+        "success": 0.8573333333333333,
+        "bfs_path": 0.8053333333333333,
+        "success_dev": 0.8426666666666667,
+        "success_test": 0.872,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "confrn-16": {
+        "success": 0.9226666666666666,
+        "bfs_path": 0.8573333333333333,
+        "success_dev": 0.92,
+        "success_test": 0.9253333333333333,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "confrn-32": {
+        "success": 0.928,
+        "bfs_path": 0.8613333333333333,
+        "success_dev": 0.9413333333333334,
+        "success_test": 0.9146666666666666,
+        "num_dev": 375,
+        "num_test": 375
+      }
+    },
+    "7": {
+      "argmax-1": {
+        "success": 0.7533333333333333,
+        "bfs_path": 0.732,
+        "success_dev": 0.7466666666666667,
+        "success_test": 0.76,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "argmax-32": {
+        "success": 0.9466666666666667,
+        "bfs_path": 0.9266666666666666,
+        "success_dev": 0.944,
+        "success_test": 0.9493333333333334,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "argmax-256": {
+        "success": 0.9506666666666667,
+        "bfs_path": 0.9293333333333333,
+        "success_dev": 0.952,
+        "success_test": 0.9493333333333334,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "confrn-8": {
+        "success": 0.9613333333333334,
+        "bfs_path": 0.9493333333333334,
+        "success_dev": 0.9573333333333334,
+        "success_test": 0.9653333333333334,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "confrn-16": {
+        "success": 0.9693333333333334,
+        "bfs_path": 0.9586666666666667,
+        "success_dev": 0.9733333333333334,
+        "success_test": 0.9653333333333334,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "confrn-32": {
+        "success": 0.9826666666666667,
+        "bfs_path": 0.9693333333333334,
+        "success_dev": 0.976,
+        "success_test": 0.9893333333333333,
+        "num_dev": 375,
+        "num_test": 375
+      }
+    },
+    "12": {
+      "argmax-1": {
+        "success": 0.816,
+        "bfs_path": 0.7973333333333333,
+        "success_dev": 0.8293333333333334,
+        "success_test": 0.8026666666666666,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "argmax-32": {
+        "success": 0.9573333333333334,
+        "bfs_path": 0.948,
+        "success_dev": 0.9706666666666667,
+        "success_test": 0.944,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "argmax-256": {
+        "success": 0.9773333333333334,
+        "bfs_path": 0.972,
+        "success_dev": 0.9786666666666667,
+        "success_test": 0.976,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "confrn-8": {
+        "success": 0.968,
+        "bfs_path": 0.9586666666666667,
+        "success_dev": 0.9733333333333334,
+        "success_test": 0.9626666666666667,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "confrn-16": {
+        "success": 0.9866666666666667,
+        "bfs_path": 0.9813333333333333,
+        "success_dev": 0.9866666666666667,
+        "success_test": 0.9866666666666667,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "confrn-32": {
+        "success": 0.9893333333333333,
+        "bfs_path": 0.9826666666666667,
+        "success_dev": 0.9973333333333333,
+        "success_test": 0.9813333333333333,
+        "num_dev": 375,
+        "num_test": 375
+      }
+    }
+  }
+}

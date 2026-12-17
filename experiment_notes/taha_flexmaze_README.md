@@ -1,11 +1,11 @@
-# Taha's part: status for Davyd (2026-12-12)
+# Taha's part: status for Davyd (2026-12-12, a larger maze added 2026-12-15, a fixed training time 2026-12-17)
 
 Short version of `taha_flexmaze.md` (all runs, tables and details are there, the newest sections at the end). All
-Kaggle runs are finished (the last one, notebook C, at 15:50). A report in the format of your status report:
+runs are finished, the last ones (every model with the same fixed training time) on 2026-12-17. A report in the format of your status report:
 `taha_paper/main.pdf`. The report PDF `taha_flexmaze_report.pdf` is from 2026-11-30 and outdated in places (see
 "Corrections" below).
 
-## In five points
+## In seven points
 
 1. **Albert's idea works.** The looped model trained with the masking objective of MDM (we call it D) and decoded
    step by step is the best model at low compute: as good as MDM with the paper's sampler with 20x fewer block
@@ -22,7 +22,17 @@ Kaggle runs are finished (the last one, notebook C, at 15:50). A report in the f
    looped model that generates the path by insertion (from the subgoals, the middle cell of every gap per pass)
    reaches 100 / 99.7 / 100% (3 seeds) with about 5 passes, almost always the shortest path through the subgoals.
 5. **Caveat on compute:** D needs 1.4x the training time per step of MDM, so "equal compute" above means equal compute
-   at generation time, not in training.
+   at generation time, not in training. Point 7 compares at the same training time.
+6. **On a larger maze (61x61, one run per model) the fixed-canvas models drop, insertion does not.** D and MDM lose
+   7-10 points at K=2 without detours and 14-22 points at K=12 with detours; D stays at least as good as MDM (equal
+   with re-noising, 6-19 points better with warm1-128 at a fifth of the compute of MDM with 256 steps). Insertion stays
+   at 97.6-100%. Part of the drop is probably the training budget (same 20k steps for a maze with twice the cells).
+7. **At the same training time the conclusions hold** (2.5 h per model on my Mac, the protocol of the ASR report:
+   one run per model, four numbers = one pass and 32 steps with re-noising, each on dev and test). D (4.5M) and MDM
+   (8.8M) are equal with re-noising (96.9 / 96.2 vs. 97.2 / 96.2%), although MDM does 26% more steps; in one pass
+   D with fixed loops is 4-5 points better (73.2 / 75.3 vs. 68.9 / 70.2%, one run, less sure). Random loops in
+   training cost 17% of the steps and 6-10 points in one pass. Insertion stays at 99% with detours, looped = no loop.
+   Results and figure: last section of `taha_flexmaze.md`, `taha_budget_results/`, `taha_paper/figs/budget.pdf`.
 
 ## Setup in one paragraph
 
@@ -106,7 +116,37 @@ the breaks and part of the wrong lengths, because decided cells can change.
   through the subgoals. Helps the fixed-canvas models only partly (see the detour table).
 - Training on a T4: looped insertion 96-98 min, deep 78 min (so insertion costs about as much as D per step).
 
+## A larger maze, 61x61 (finished 2026-12-15)
+
+`--exp big`: the same benchmark on a 61x61 grid (2465 free cells instead of 1092, longest shortest path 117 instead
+of 79, canvas 117 / 192 with detours), same data sizes, steps and models (D and insertion 6.1M, MDM 9.8M parameters
+from the larger vocabulary). MDM and insertion seeds 0-1 on Kaggle, D seed 0 on my Mac (see problems). Success in %,
+K = 2 / 7 / 12, seed 0 (the same data for all models; seed 1 of MDM within 5 points, of insertion within 0.4):
+
+| Model, decoding | Block applications | Without detours | With detours |
+|---|---|---|---|
+| D, one pass, 64 loops | 130 | 31.6 / 52.7 / 67.1 | 0.1 / 0.4 / 0.0 |
+| MDM, 256 steps | 2560 | 67.9 / 80.4 / 84.0 | 55.9 / 25.6 / 19.7 |
+| D, warm1-128 | 512 | 76.7 / 86.1 / 89.6 | 65.5 / 43.5 / 38.4 |
+| MDM, confrn-64 | 640 | 84.3 / 91.9 / 93.9 | 74.5 / 38.8 / 30.7 |
+| D, cold4rn-64 | 640 | 86.0 / 93.5 / 95.5 | 71.7 / 39.1 / 29.9 |
+| **Insertion, looped** | 47-72 | **97.6 / 99.2 / 99.9** | **99.5 / 99.1 / 100.0** |
+| 41x41 for comparison: D cold4rn (32 / 64 steps) | 320 / 640 | 93.2 / 98.5 / 99.0 | 87.9 / 57.1 / 50.9 |
+
+- The fixed-canvas models (D, MDM) lose a lot, insertion does not (4.7-7.2 passes on average, about one more than on 41x41).
+- D >= MDM as on 41x41; the advantage of warm1 over MDM's sampler is larger here (with detours 18-19 points at K=7/12).
+- MDM with one step drops from 50-78% to 12-28%, and the training loss is higher at the end: 20k steps are less
+  converged on the larger maze. Longer training did not fit into the GPU quota.
+
 ## Problems, limitations, corrections
+
+- **Bug, fixed (2026-12-13):** D's evaluation with `decode_at` kept the self-conditioning logits of all 64 loops in
+  memory (not needed without `return_intermediate`). On 41x41 it fit, on 61x61 (larger vocabulary) it ran out of GPU
+  memory after the training, and the checkpoint was only saved after the evaluation, so all 4 D runs of the larger
+  maze were lost on Kaggle. Fixed in `model.py` (logits only kept when returned) and `train.py` (`model.pt` saved
+  before the evaluation). Results on 41x41 are not affected (same outputs, only memory).
+- **Kaggle GPU quota:** the weekly 30 h were used up after the larger-maze notebooks, so D on 61x61 was trained on my
+  Mac (Apple M4, same code and configuration, seed 0 only). Seed 1 of D is missing.
 
 - **Correction (2026-12-12):** the notes and the PDF said every success is the BFS path. Wrong for the runs with
   clean held-out pairs: the maze has loops and the metric counts any valid path, and 4-6% of the successes at K=2 are
@@ -138,7 +178,9 @@ loop. Kept short in the report as motivation, the focus is the FlexMDM part.
 
 - Code: `src/looped_transformer_2026/flexmaze/` (`data.py`, `model.py`, `train.py`, `analyze.py`, `insert.py`).
 - Run a group or single experiments: `PYTHONPATH=src python -m looped_transformer_2026.flexmaze.train --exp <name>`,
-  for example `--exp fixed`, `long2`, `insert`, `canon`. Error analysis: `python -m
+  for example `--exp fixed`, `long2`, `insert`, `canon`, `big` (the larger maze: these runs set
+  `FLEXMAZE_CELLS=30` themselves, in a new process), `budget` (the same fixed training time for every model). Error analysis: `python -m
   looped_transformer_2026.flexmaze.analyze --runs <dir> --names <run> --variants cold4rn-32 --out <dir>`.
-- Tests: `PYTHONPATH=src python -m pytest tests/test_flexmaze.py` (32 pass).
-- The result files and checkpoints are not in the repo (Kaggle outputs), ask me if you need them.
+- Tests: `PYTHONPATH=src python -m pytest tests/test_flexmaze.py` (34 pass).
+- The result files and checkpoints are not in the repo (Kaggle outputs), ask me if you need them. Exception: the
+  results of the fixed-time test, `taha_budget_results/` (`results.json` per run).

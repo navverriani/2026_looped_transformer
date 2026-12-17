@@ -1,0 +1,124 @@
+{
+  "name": "flex-insert-deep-det-budget",
+  "num_params": 8776082,
+  "train_seconds": 9000.517111958005,
+  "steps_done": 13940,
+  "device": "mps",
+  "eval_seconds": 58.612563250004314,
+  "canvas_len": 128,
+  "model": {
+    "dim": 256,
+    "num_heads": 8,
+    "ff_mult": 4,
+    "num_prelude": 1,
+    "num_shared": 8,
+    "num_coda": 1,
+    "num_loops": 1,
+    "injection": false,
+    "state_norm": false,
+    "rope_base": 10000.0,
+    "structured_emb": true,
+    "dropout": 0.1,
+    "self_cond": false
+  },
+  "train": {
+    "pairs_per_k": 15000,
+    "val_frac": 0.05,
+    "steps": 1000000000,
+    "batch_size": 64,
+    "lr": 0.0005,
+    "weight_decay": 0.01,
+    "warmup_steps": 500,
+    "grad_clip": 1.0,
+    "ema_decay": 0.999,
+    "aux_weight": 0.0,
+    "min_train_loops": null,
+    "max_train_loops": null,
+    "num_backprop": null,
+    "dedup_val": true,
+    "paths_per_pair": 10,
+    "max_path_len": 128,
+    "mdm_eval_steps": [],
+    "mdm_conf_steps": [],
+    "gen_eval": [
+      "ins-8",
+      "ins-16"
+    ],
+    "mode": "insert",
+    "canonical_targets": false,
+    "maze_cells": 20,
+    "budget_seconds": 9000.0,
+    "insert_middle_prob": 0.5,
+    "mdm_t_min": 0.02,
+    "mdm_steps": 256,
+    "eval_loops": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      24,
+      32
+    ],
+    "seed": 3
+  },
+  "results": {
+    "2": {
+      "ins-8": {
+        "success": 0.992,
+        "bfs_path": 0.064,
+        "success_dev": 0.9973333333333333,
+        "success_test": 0.9866666666666667,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "ins-16": {
+        "success": 0.992,
+        "bfs_path": 0.064,
+        "success_dev": 0.9973333333333333,
+        "success_test": 0.9866666666666667,
+        "num_dev": 375,
+        "num_test": 375
+      }
+    },
+    "7": {
+      "ins-8": {
+        "success": 0.988,
+        "bfs_path": 0.21333333333333335,
+        "success_dev": 0.9893333333333333,
+        "success_test": 0.9866666666666667,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "ins-16": {
+        "success": 0.988,
+        "bfs_path": 0.21333333333333335,
+        "success_dev": 0.9893333333333333,
+        "success_test": 0.9866666666666667,
+        "num_dev": 375,
+        "num_test": 375
+      }
+    },
+    "12": {
+      "ins-8": {
+        "success": 0.992,
+        "bfs_path": 0.2826666666666667,
+        "success_dev": 0.9866666666666667,
+        "success_test": 0.9973333333333333,
+        "num_dev": 375,
+        "num_test": 375
+      },
+      "ins-16": {
+        "success": 0.9933333333333333,
+        "bfs_path": 0.2826666666666667,
+        "success_dev": 0.9893333333333333,
+        "success_test": 0.9973333333333333,
+        "num_dev": 375,
+        "num_test": 375
+      }
+    }
+  }
+}

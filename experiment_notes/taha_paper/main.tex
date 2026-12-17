@@ -31,7 +31,7 @@
 \begin{center}
 {\fontsize{12}{14.5}\selectfont\bfseries A LOOPED TRANSFORMER AS A MASKED DIFFUSION MODEL\\FOR PATHS THROUGH A MAZE}\\[30pt]
 {\fontsize{12}{14.5}\selectfont Machine Learning and Human Language Technology Group, RWTH Aachen University, Germany\\
-Status report, December 12, 2026.}
+Status report, December 15, 2026.}
 \end{center}
 \vspace{14pt}
 }]
@@ -53,7 +53,8 @@ several valid paths per pair, both models skip subgoals on their fixed-length ca
 60\,\% at $K = 7$ and 12, where FlexMDM reports 90\,\%, also when trained on a unique target. Generation by
 insertion solves this case: the looped model, trained to insert the middle cell of every gap of a partial path,
 reaches 100, 99.7 and 100\,\% with 5 passes on average, almost always on the shortest path through the subgoals.
-Most numbers are means over three training runs.
+On a larger $61\times61$ maze (one run per model), D and MDM lose 7 to 22 points, D still at least as good as MDM,
+while insertion stays at 97.6 to 100\,\%. Most numbers are means over three training runs.
 
 \vspace{4pt}
 \noindent\textbf{\textit{Index Terms}}--- looped Transformer, masked diffusion, weight sharing, self-conditioning,
@@ -365,6 +366,37 @@ looped model does it with half the parameters. Without detours it is the best mo
 99.7\,\%, one run, Table~\ref{tab:main}).
 
 \begin{table}[t]
+\caption{\textbf{A larger maze} ($61\times61$), success [\%] on held-out pairs, 20k steps, one run per model (seed 0,
+the same data for all models). Seed 1 of MDM and insertion: within 5 and 0.4 points. D trained on an Apple M4, the
+others on a T4.}
+\label{tab:big}
+\centering\small\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{|l|l|r|r|r|r|}
+\hline
+Model & Decoding & Bl. & $K=2$ & $K=7$ & $K=12$ \\
+\hline
+\multicolumn{6}{|l|}{\textit{Without detours}} \\
+\hline
+D & one pass, 64 loops & 130 & 31.6 & 52.7 & 67.1 \\
+MDM & 256 steps & 2560 & 67.9 & 80.4 & 84.0 \\
+D & warm1-128 & 512 & 76.7 & 86.1 & 89.6 \\
+MDM & 64 steps, re-n. & 640 & 84.3 & 91.9 & 93.9 \\
+D & cold4-64, re-n. & 640 & 86.0 & 93.5 & 95.5 \\
+Insertion & looped & 47--72 & \textbf{97.6} & \textbf{99.2} & \textbf{99.9} \\
+\hline
+\multicolumn{6}{|l|}{\textit{With detours}} \\
+\hline
+D & one pass, 64 loops & 130 & 0.1 & 0.4 & 0.0 \\
+MDM & 256 steps & 2560 & 55.9 & 25.6 & 19.7 \\
+D & warm1-128 & 512 & 65.5 & 43.5 & 38.4 \\
+MDM & 64 steps, re-n. & 640 & 74.5 & 38.8 & 30.7 \\
+D & cold4-64, re-n. & 640 & 71.7 & 39.1 & 29.9 \\
+Insertion & looped & 50--72 & \textbf{99.5} & \textbf{99.1} & \textbf{100.0} \\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
 \caption{\textbf{Larger mazes}, the first task: exact match [\%] by maze side, trained on side 11, one run each.
 Global: global attention, the best of all such models per column. Local: attention within radius 3, trained with 10
 loops. 25, pad.: the mazes of side 11 inside a grid of side 25.}
@@ -381,7 +413,21 @@ local, 64 loops & 99.6 & 85.4 & 53.6 & 31.2 & 75.0 \\
 \end{tabular}
 \end{table}
 
-\subsection{A first task: larger mazes}
+\subsection{A larger maze}
+
+We repeat the main runs on a $61\times61$ maze (2465 free cells instead of 1092, the longest shortest path 117
+instead of 79 cells, a canvas of 117 cells, 192 with detours) with the same data sizes, steps and models (D and
+insertion 6.1M, MDM 9.8M parameters), one run each (Table~\ref{tab:big}). D and MDM lose 7 to 10 points at $K=2$
+without detours and 14 to 22 points at $K=12$ with detours. D stays at least as good as MDM: about equal with
+re-noising at equal compute (86.0 vs.\ 84.3\,\% at $K=2$ without detours, within the spread over seeds), and with
+warm1-128 6 to 9 points above MDM with 256 steps at a fifth of the block applications. With detours warm1-128 almost
+doubles MDM at $K = 7$ and 12 (43.5 and 38.4 vs.\ 25.6 and 19.7\,\%) and is again the best fixed-canvas decoder there;
+one pass fails (0.4\,\%). Insertion is not affected (97.6 to 100\,\%, 4.7 to 7.2 passes, one more than on the smaller
+maze), and with detours its successes are again mostly the shortest path through the subgoals (73, 86 and 91\,\%, on
+average at most 3\,\% longer). Part of the drop of D and MDM is probably the training budget: the same 20k steps for a
+maze with twice the cells, learned from the paths alone; MDM with one step falls from 50--78 to 12--22\,\%.
+
+\subsection{A first task: extrapolation to larger mazes}
 
 Before the benchmark of [11] we tested extrapolation in depth as in [6]: a new random maze (a spanning tree, so one path)
 is the input, one token per grid position, and the model marks the path between start and goal. A looped model is
@@ -404,7 +450,8 @@ training time per step. A random number of loops in training is not needed for t
 paths, all models with a fixed-length canvas skip subgoals and stay far below the 90\,\% that FlexMDM reports at
 $K = 7$ and 12, also with a unique training target. Generation by insertion, from the subgoals and the middle of every
 gap first, solves this case with about 5 passes (99.7 to 100\,\%), for the looped model and for the model without
-loops. All results are from one maze, most of them from three runs per model.
+loops. On a larger maze ($61\times61$, one run per model) D and MDM lose 7 to 22 points, D still at least as good as
+MDM, and insertion stays at 97.6 to 100\,\%. Most results are from three runs per model.
 
 \section{References}
 \vspace{-6pt}
