@@ -11,7 +11,7 @@ from returnn.frontend.decoder.transformer import FeedForwardGated, TransformerDe
 from returnn.frontend.encoder.conformer import ConformerConvSubsample, ConformerEncoder, ConformerEncoderLayer
 from returnn.frontend.encoder.transformer import TransformerEncoderLayer
 
-from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder, LoopLayers, commit_probs, loop_ctc_layers, noisy_probs
+from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder, LoopLayers, commit_probs, loop_ctc_layers, noisy_probs, pass_distill_loss
 from looped_transformer_2026.looped_encoder import LoopedConformerEncoder, attach_posterior_feedback
 from test_looped_encoder import seq_lens_dim, batch_dim
 
@@ -68,7 +68,7 @@ def copy_params(src, dst, name):
         p.raw_tensor.data.copy_(params[name(n)].raw_tensor.data)
 
 
-def train_step(model, aux):
+def train_step(model, aux, extra_losses=()):
     from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.aed import aed_training
 
     time = seq_lens_dim("time", [16000, 12000])
@@ -78,7 +78,7 @@ def train_step(model, aux):
     rf.init_train_step_run_ctx(train_flag=True)
     aed_training(model=model, data=audio, data_spatial_dim=time, targets=targets, targets_spatial_dim=targets_dim)
     losses = rf.get_run_ctx().losses
-    assert sorted(losses) == sorted(["ce", "fer"] + [f"ctc_{i}" for i in aux])
+    assert sorted(losses) == sorted(["ce", "fer", *extra_losses] + [f"ctc_{i}" for i in aux])
     total = sum(loss.get_summed_loss().raw_tensor for loss in losses.values() if not loss.as_error)
     total.backward()
     assert torch.isfinite(total)
@@ -89,7 +89,7 @@ def aed_model(aux, **opts):
     from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.aed import Model
 
     return Model(
-        enc_build_dict=enc_dict(LoopEncoder, trafo, groups=[(1, 1), (2, 2), (1, 1)], norm=norm, **opts),
+        enc_build_dict=enc_dict(LoopEncoder, trafo, groups=[(1, 1), (2, 2), (1, 1)], **{"norm": norm, **opts}),
         dec_build_dict=rf.build_dict(TransformerDecoder, num_layers=1, model_dim=32, dropout=0.0, att_dropout=0.0),
         target_dim=vocab,
         blank_idx=10,
@@ -535,3 +535,28 @@ def test_rectified():
     a = LoopLayers([Affine(feat) for _ in range(2)], groups=[(1, 1), (1, 1)], rectified=True)
     b = LoopLayers([Affine(feat) for _ in range(2)], groups=[(1, 1), (1, 1)])
     assert torch.equal(a(x, spatial_dim=time).raw_tensor, b(x, spatial_dim=time).raw_tensor)
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_pass_distill_loss(packed):
+    last, time = frame_probs(packed)
+    other = rf.softmax(rf.log(last) * 0.5, axis=vocab)
+    loss = pass_distill_loss([last, other, other], last)
+    assert rf.is_packed(loss) == packed
+    raw = (rf.unpack(loss) if packed else loss).copy_transpose([batch_dim, time]).raw_tensor
+    p, q = frames(last, time), frames(other, time)
+    expected = 2 * torch.nn.functional.kl_div(q.log(), p, reduction="none").sum(-1)
+    assert torch.allclose(torch.cat([raw[0, :400], raw[1, :250]]), expected, atol=1e-5) and expected.min() > 0
+
+
+def test_aed_train_step_pass_distill():
+    aux = [1, 3, 5, 6]
+    with global_config_ctx(Config({"aux_loss_layers": aux})):
+        model = aed_model(aux, norm=None, feedback="every_pass", injection=True, pass_distill=1.0)
+        attach_posterior_feedback(model, layers=model.encoder.layers, ctc_output_layer=model.enc_aux_logits_6)
+        train_step(model, aux, extra_losses=["pass_distill"])
+        loss = rf.get_run_ctx().losses["pass_distill"]
+        assert loss.scale == 1.0 and loss.get_mean_loss().raw_tensor > 0
+        rf.init_forward_step_run_ctx()
+        time = seq_lens_dim("time", [16000, 12000])
+        model.encode(rf.random_normal([batch_dim, time]), in_spatial_dim=time)
