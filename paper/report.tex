@@ -104,6 +104,7 @@ Bai et al.~\cite{bai2022sharing} trained all models for 80 epochs, while Kaloga 
 We argue that matching epochs alone is insufficient when training time is limited.
 Each extra pass makes an epoch longer, so a looped encoder can consume more GPU hours to see the same amount of data.
 We therefore compare looped and conventional encoders under the same training budget, allowing faster models to complete more epochs.
+On LibriSpeech, for example, the baseline completes \base{n_ep} epochs compared with \lp{n_ep} for the plain single loop.
 
 The choice of encoder also matters.
 Kaloga et al.~\cite{kaloga2026larm} study prediction feedback in a looped Transformer, while Bai et al.~\cite{bai2022sharing} reuse groups of Conformer blocks to reduce model size.
@@ -111,10 +112,11 @@ In our LibriSpeech experiments, a 16-block Conformer achieves lower word error r
 We therefore ask how best to use feedback between passes in this stronger baseline under a fixed training budget.
 
 \textbf{Contributions.}
-We conduct ablation studies to isolate the contribution of self-conditioning, prelude injection and pass embeddings to recognition accuracy.
-We add each mechanism in turn and measure the change in word error rate. We repeat this analysis for a single loop over eight Conformer blocks and for two successive loops over four blocks each.
-We evaluate 25 configurations on LibriSpeech and Loquacious, adjusting the number of epochs to each model's training speed to target 25 GPU-hours per run.
-We also examine how much accuracy we retain when we use looping to halve the number of distinct blocks (\Cref{app:kuma}).
+We evaluate 25 encoder configurations on LibriSpeech and Loquacious with a budget of 25 GPU-hours per run.
+Our ablation studies isolate the contribution of self-conditioning, prelude injection and pass embeddings by adding them one at a time to a single loop over eight Conformer blocks and to two successive loops over four blocks each.
+On LibriSpeech dev-other, our best configuration uses two loops with three passes each, self-conditioning and prelude injection.
+It outperforms the Conformer baseline, reducing WER from \base{ctc_dev_other}\,\% to \twoi{ctc_dev_other}\,\% with greedy CTC decoding and from \base{aed_dev_other}\,\% to \twoi{aed_dev_other}\,\% with joint attention and CTC decoding.
+In a separate experiment, we reduce the encoder from 389M to 196M parameters. Repeating the middle four of eight blocks three times preserves the depth of 16 block applications (\Cref{app:kuma}).
 Our code and recipes are available online.\footnote{\url{https://github.com/navverriani/2026_looped_transformer}}
 
 
