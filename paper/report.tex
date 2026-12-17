@@ -107,7 +107,7 @@ On LibriSpeech, for example, the baseline completes \base{n_ep} epochs compared 
 
 The choice of encoder also matters.
 Previous studies have explored both parameter sharing in Conformers and prediction feedback in looped Transformers.
-In our LibriSpeech experiments, a 16-block Conformer achieves lower word error rates than all three Transformer++ baselines, including two of comparable size (\Cref{app:baselines}).
+In our LibriSpeech experiments, a 16-block Conformer achieves lower word error rates than all three Transformer++ baselines, including two of comparable size (Appendix~\ref{app:baselines}).
 We therefore ask how best to use feedback between passes in this stronger baseline under a fixed training budget.
 
 \textbf{Contributions.}
@@ -115,7 +115,7 @@ We evaluate 25 encoder configurations on LibriSpeech and Loquacious with a budge
 Our ablation studies isolate the contribution of self-conditioning, prelude injection and pass embeddings by adding them one at a time to a single loop over eight Conformer blocks and to two successive loops over four blocks each.
 On LibriSpeech dev-other, our best configuration uses two loops with three passes each, self-conditioning and prelude injection.
 It outperforms the Conformer baseline, reducing WER from \base{ctc_dev_other}\,\% to \twoi{ctc_dev_other}\,\% with greedy CTC decoding and from \base{aed_dev_other}\,\% to \twoi{aed_dev_other}\,\% with joint attention and CTC decoding.
-In a separate experiment, we reduce the encoder from 389M to 196M parameters. Repeating the middle four of eight blocks three times preserves the depth of 16 block applications (\Cref{app:kuma}).
+In a separate experiment, we reduce the encoder from 389M to 196M parameters. Repeating the middle four of eight blocks three times preserves the depth of 16 block applications (Appendix~\ref{app:kuma}).
 Our code and recipes are available online.\footnote{\url{https://github.com/navverriani/2026_looped_transformer}}
 
 

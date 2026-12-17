@@ -55,7 +55,7 @@ paper/                # report, slides, and the scripts that generate their tabl
 requirements.txt      # Python packages
 ```
 
-Branch `maze` has the maze experiments of the report in addition:
+Branch `maze` has additional maze experiments that are not part of the report:
 `src/looped_transformer_2026/maze/` (path marking on grids, passes at test time),
 `src/looped_transformer_2026/flexmaze/` with `sis_recipe/flexmaze_taha.py` (maze benchmark of FlexMDM),
 their tests, and the notes `experiment_notes/taha.md` and `experiment_notes/taha_flexmaze.md`.
