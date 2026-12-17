@@ -504,3 +504,79 @@ def test_insert_and_canon_experiments():
     assert model_cfg.num_shared == 8 and model_cfg.num_loops == 1 and cfg.paths_per_pair == 1
     _, cfg = EXPERIMENTS["flex-loopdiff-xy-reg-sc-rndk-det-canon-s0"]
     assert cfg.canonical_targets and cfg.mode == "loopdiff" and cfg.paths_per_pair == 10
+
+
+def test_larger_maze_option(monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    import looped_transformer_2026.flexmaze.train as T
+
+    # FLEXMAZE_CELLS sets the maze and all token ids at import (default: 20 cells, the 41x41 grid of the benchmark)
+    code = ("from looped_transformer_2026.flexmaze import data as D; g = D.get_maze(); "
+            "print(D.SIDE, g.shape[0], D.PAD == D.SIDE ** 2, len(D.valid_cells(g)))")
+    env = {**os.environ, "FLEXMAZE_CELLS": "30", "PYTHONPATH": os.pathsep.join(sys.path)}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    assert out.split() == ["61", "61", "True", "2465"]
+    assert T.MAZE_CELLS == 20  # this process: the benchmark maze
+    # the 61x61 experiments: the data refuses the wrong maze, and main runs them in a new process with the variable set
+    _, cfg = T.EXPERIMENTS["flex-mdm-xy-reg-m30-det-s1"]
+    assert cfg.maze_cells == 30 and cfg.max_path_len == 192 and cfg.seed == 1 and cfg.dedup_val
+    assert T.eval_variants(cfg) == ["argmax-1", "argmax-8", "argmax-32", "argmax-256", "confrn-32", "confrn-64"]
+    with pytest.raises(AssertionError, match="FLEXMAZE_CELLS=30"):
+        T.build_data(cfg)
+    assert len(T.GROUPS["big"]) == 12 and all(T.EXPERIMENTS[n][1].maze_cells == 30 for n in T.GROUPS["big"])
+    calls = []
+    monkeypatch.setattr(T.subprocess, "run", lambda cmd, env, check: calls.append((cmd, env["FLEXMAZE_CELLS"])))
+    monkeypatch.setattr(T, "run", lambda *a, **k: pytest.fail("must not run a 61x61 experiment in this process"))
+    monkeypatch.setattr(sys, "argv", ["train", "--exp", "flex-insert-loop-m30-dd-s0", "--steps", "5", "--out", "/x"])
+    T.main()
+    (cmd, cells), = calls
+    assert cells == "30" and cmd[1:5] == ["-m", "looped_transformer_2026.flexmaze.train", "--exp",
+                                          "flex-insert-loop-m30-dd-s0"] and cmd[-2:] == ["--steps", "5"]
+
+
+def test_budget_runs(tmp_path, monkeypatch):
+    import json
+    import sys
+    from dataclasses import replace
+
+    import looped_transformer_2026.flexmaze.train as T
+
+    # the final test: five models, the same fixed training time, seed and data, otherwise as the earlier runs
+    assert len(T.GROUPS["budget"]) == 5
+    bases = {f"{T._D}-dd-budget": T._D, f"{T._D_FIXED}-dd-budget": T._D_FIXED,
+             "flex-mdm-xy-reg-dd-budget": "flex-mdm-xy-reg", "flex-insert-loop-det-budget": "flex-insert-loop",
+             "flex-insert-deep-det-budget": "flex-insert-deep"}
+    assert set(bases) == set(T.GROUPS["budget"])
+    same = ("lr", "batch_size", "weight_decay", "warmup_steps", "ema_decay", "aux_weight", "mode", "num_backprop",
+            "min_train_loops", "max_train_loops", "pairs_per_k", "val_frac")
+    for name, base in bases.items():
+        model_cfg, cfg = T.EXPERIMENTS[name]
+        base_model, base_cfg = T.EXPERIMENTS[base]
+        assert model_cfg == base_model and all(getattr(cfg, f) == getattr(base_cfg, f) for f in same), name
+        assert cfg.budget_seconds == T.BUDGET_HOURS * 3600 and cfg.seed == 3 and cfg.dedup_val and cfg.steps >= 10**9
+        assert cfg.paths_per_pair == (10 if "-det-" in name else 1)
+    # the schedule: warm-up by steps, then the cosine by the share of the time (default: by the steps, as before)
+    cfg = T.TrainConfig(lr=1.0, warmup_steps=10, steps=110)
+    assert T.lr_at(4, cfg) == 0.5 and T.lr_at(10, cfg) == 1.0 and abs(T.lr_at(60, cfg) - 0.5) < 1e-12
+    assert T.lr_at(60, cfg, 0.0) == 1.0 and abs(T.lr_at(60, cfg, 0.5) - 0.5) < 1e-12 and T.lr_at(60, cfg, 1.5) == 0.0
+    # a short run on the CPU stops after its time; the held-out pairs split into dev and test halves
+    model_cfg, cfg = T.EXPERIMENTS["flex-mdm-xy-reg-dd-budget"]
+    model_cfg = replace(model_cfg, dim=32, num_heads=2, num_shared=2)
+    cfg = replace(cfg, pairs_per_k=200, budget_seconds=1.0, mdm_eval_steps=(1,), gen_eval=("confrn-4",))
+    s = T.run("tiny", model_cfg, cfg, device="cpu", out_dir=str(tmp_path / "tiny"))
+    assert 0 < s["steps_done"] < 10**9 and 1.0 <= s["train_seconds"] < 5.0
+    for by_v in s["results"].values():
+        for r in by_v.values():
+            n = r["num_dev"] + r["num_test"]
+            assert n == 10 and abs(r["success"] - (r["success_dev"] * r["num_dev"] +
+                                                   r["success_test"] * r["num_test"]) / n) < 1e-9
+    # a restart skips the runs that are done
+    name = "flex-mdm-xy-reg-dd-budget"
+    (tmp_path / name).mkdir()
+    (tmp_path / name / "results.json").write_text(json.dumps({}))
+    monkeypatch.setattr(T, "run", lambda *a, **k: pytest.fail("a finished budget run must not be trained again"))
+    monkeypatch.setattr(sys, "argv", ["train", "--exp", name, "--out", str(tmp_path)])
+    T.main()

@@ -32,6 +32,8 @@ import json
 import math
 import os
 import re
+import subprocess
+import sys
 import time
 from dataclasses import asdict, dataclass, replace
 from typing import Dict, List, Optional, Sequence
@@ -44,6 +46,7 @@ from .data import (
     KS,
     MASK,
     MAX_SUBGOALS,
+    MAZE_CELLS,
     decode_path,
     diameter,
     encode,
@@ -93,6 +96,13 @@ class TrainConfig:
     # the training target of an example is the shortest way through its subgoals (``data.through_subgoals``), not its
     # path: with detours the target is then unique again (a diagnostic, the held-out pairs are unchanged)
     canonical_targets: bool = False
+    # cells per side of the maze (41x41 grid: 20); it fixes the token ids at import (``data.MAZE_CELLS``, environment
+    # FLEXMAZE_CELLS), so ``main`` runs an experiment with another size in a new process
+    maze_cells: int = 20
+    # fixed training time (the budget protocol of the ASR report): train for this many seconds of wall-clock time,
+    # the learning rate schedule (warm-up, cosine) stretched over the time instead of the steps; ``steps`` is then
+    # only an upper bound, the steps done are in the summary
+    budget_seconds: Optional[float] = None
     insert_middle_prob: float = 0.5  # insert: share of training states from perfect generation (``insertion_state``)
     mdm_t_min: float = 0.02
     mdm_steps: int = 256  # sampling steps, as in the paper
@@ -191,7 +201,7 @@ _FINAL_BASES = ["flex-loop-xy-reg", "flex-loop-xy-reg-sc-rndk", "flex-mdm-xy-reg
 def _clean(base: str, **overrides):
     model_cfg, cfg = EXPERIMENTS[base]
     mdm = dict(mdm_eval_steps=_MDM_EVAL_STEPS) if cfg.mode == "mdm" else {}
-    return model_cfg, replace(cfg, dedup_val=True, **mdm, **overrides)
+    return model_cfg, replace(cfg, **{"dedup_val": True, **mdm, **overrides})
 
 
 for _seed in range(3):
@@ -269,6 +279,40 @@ for _seed in range(3):
 GROUPS["insert"] = [f"flex-insert-{m}-{d}-s0" for d in ("det", "dd") for m in ("loop", "deep")]
 GROUPS["canon"] = [f"{_D}-det-canon-s0", "flex-mdm-xy-reg-det-canon-s0"]
 
+# A larger maze (not in the paper): 61x61 grid, 30 cells per side (2465 valid cells instead of 1092). Longest shortest
+# path 117 instead of 79 cells; with detours 99.5% of the paths have at most 179 cells (41x41: 125), so canvas 192.
+# Seeds 0-1, otherwise as the runs on the 41x41 maze (D with random loops, MDM, looped insertion model).
+_BIG = dict(maze_cells=30)
+_BIG_DET = dict(maze_cells=30, paths_per_pair=10, max_path_len=192)
+_BIG_D = dict(eval_loops=(4, 16, 64), gen_eval=("warm1-32", "warm1-64", "warm1-128", "cold4r-32", "cold4rn-32",
+                                                "cold4rn-64"))
+_BIG_MDM = dict(mdm_eval_steps=(1, 8, 32, 256), gen_eval=("confrn-32", "confrn-64"))
+for _seed in range(2):
+    for _data, _o in (("dd", _BIG), ("det", _BIG_DET)):
+        EXPERIMENTS[f"{_D}-m30-{_data}-s{_seed}"] = _clean(_D, seed=_seed, **_BIG_D, **_o)
+        EXPERIMENTS[f"flex-mdm-xy-reg-m30-{_data}-s{_seed}"] = _clean("flex-mdm-xy-reg", seed=_seed, **_BIG_MDM, **_o)
+        EXPERIMENTS[f"flex-insert-loop-m30-{_data}-s{_seed}"] = _clean("flex-insert-loop", seed=_seed, **_o)
+GROUPS["big"] = [f"{b}-m30-{d}-s{s}" for d in ("det", "dd") for s in range(2)
+                 for b in (_D, "flex-mdm-xy-reg", "flex-insert-loop")]
+
+# The final test (2026-12-16), with the protocol of the ASR report: every model gets the same fixed training time on
+# the same GPU (one after the other), the learning rate schedule stretched over it; every model is trained once, all
+# with the same data (seed 3: held-out pairs that no earlier decision has seen); the held-out pairs are split into a
+# dev and a test half (``evaluate``). Looped models against the models without a loop: D (random loops) and D with
+# fixed 4 loops against MDM without detours; the looped insertion model against the deep one with detours.
+BUDGET_HOURS = 2.5
+_BUDGET = dict(seed=3, steps=10**9, budget_seconds=BUDGET_HOURS * 3600)
+_BUDGET_D_EVAL = dict(eval_loops=(4, 16, 64), gen_eval=("warm1-32", "warm1-128", "cold4rn-8", "cold4rn-16",
+                                                        "cold4rn-32"))
+GROUPS["budget"] = [f"{_D}-dd-budget", "flex-mdm-xy-reg-dd-budget", "flex-insert-loop-det-budget",
+                    "flex-insert-deep-det-budget", f"{_D_FIXED}-dd-budget"]
+EXPERIMENTS[f"{_D}-dd-budget"] = _clean(_D, **_BUDGET, **_BUDGET_D_EVAL)
+EXPERIMENTS[f"{_D_FIXED}-dd-budget"] = _clean(_D_FIXED, **_BUDGET, **_BUDGET_D_EVAL)
+EXPERIMENTS["flex-mdm-xy-reg-dd-budget"] = _clean("flex-mdm-xy-reg", **_BUDGET, mdm_eval_steps=(1, 32, 256),
+                                                  gen_eval=("confrn-8", "confrn-16", "confrn-32"))
+for _base in ("flex-insert-loop", "flex-insert-deep"):
+    EXPERIMENTS[f"{_base}-det-budget"] = _clean(_base, **_BUDGET, **_DETOURS, gen_eval=("ins-8", "ins-16"))
+
 
 def default_device() -> str:
     if torch.cuda.is_available():
@@ -276,11 +320,24 @@ def default_device() -> str:
     return "mps" if torch.backends.mps.is_available() else "cpu"
 
 
-def lr_at(step: int, cfg: TrainConfig) -> float:
+def lr_at(step: int, cfg: TrainConfig, progress: Optional[float] = None) -> float:
+    """
+    :param progress: the share of the cosine part (after the warm-up) that is done; default from the steps, in a run
+        with ``budget_seconds`` from the time (``run``)
+    """
     if step < cfg.warmup_steps:
         return cfg.lr * (step + 1) / cfg.warmup_steps
-    progress = (step - cfg.warmup_steps) / max(1, cfg.steps - cfg.warmup_steps)
-    return cfg.lr * 0.5 * (1 + math.cos(math.pi * progress))
+    if progress is None:
+        progress = (step - cfg.warmup_steps) / max(1, cfg.steps - cfg.warmup_steps)
+    return cfg.lr * 0.5 * (1 + math.cos(math.pi * min(1.0, progress)))
+
+
+def _sync(device: str):
+    """wait for the queued GPU work (timing)"""
+    if device.startswith("cuda"):
+        torch.cuda.synchronize()
+    elif device == "mps":
+        torch.mps.synchronize()
 
 
 def start_goal(subgoals) -> frozenset:
@@ -290,6 +347,7 @@ def start_goal(subgoals) -> frozenset:
 
 def build_data(cfg: TrainConfig):
     """:return: maze, canvas length, train (inputs, targets), val examples per K (list of (subgoals, path))"""
+    assert cfg.maze_cells == MAZE_CELLS, f"maze with {cfg.maze_cells} cells per side: set FLEXMAZE_CELLS={cfg.maze_cells}"
     grid = get_maze()
     longest_shortest = diameter(grid)
     canvas_len = cfg.max_path_len or longest_shortest
@@ -455,7 +513,7 @@ def gen_variant(variant: str) -> dict:
 def eval_variants(cfg: TrainConfig) -> List[str]:
     if cfg.mode == "mdm":
         variants = [f"argmax-{n}" for n in cfg.mdm_eval_steps] or ["sample", "argmax"]
-        return variants + [f"conf-{n}" for n in cfg.mdm_conf_steps]
+        return variants + [f"conf-{n}" for n in cfg.mdm_conf_steps] + list(cfg.gen_eval)  # gen_eval: conf<flags>-<S>
     if cfg.mode == "insert":
         return list(cfg.gen_eval)
     return [str(k) for k in cfg.eval_loops] + list(cfg.gen_eval)
@@ -504,15 +562,21 @@ def predict(model, examples, canvas_len: int, cfg: TrainConfig, device: str,
 @torch.no_grad()
 def evaluate(model, grid, examples, canvas_len: int, cfg: TrainConfig, device: str) -> Dict[str, dict]:
     """
-    :return: {variant: {"success": ..., "bfs_path": ...}}, variants: ``eval_variants(cfg)``;
-        "bfs_path": the share of exactly the target path of the example (with detours: the one evaluated path)
+    :return: {variant: {"success": ..., "bfs_path": ..., "success_dev": ..., "success_test": ...}}, variants:
+        ``eval_variants(cfg)``; "bfs_path": the share of exactly the target path of the example (with detours: the
+        one evaluated path); dev / test: the held-out examples at even / odd positions (their order is random), as
+        the dev and test sets of the ASR report (two halves, ``num_dev`` and ``num_test`` examples)
     """
     paths = predict(model, examples, canvas_len, cfg, device)
-    return {
-        v: {"success": sum(is_success(grid, s, p) for (s, _), p in zip(examples, ps)) / len(examples),
-            "bfs_path": sum(p == list(path) for (_, path), p in zip(examples, ps)) / len(examples)}
-        for v, ps in paths.items()
-    }
+    out = {}
+    for v, ps in paths.items():
+        ok = [bool(is_success(grid, s, p)) for (s, _), p in zip(examples, ps)]
+        out[v] = {"success": sum(ok) / len(ok),
+                  "bfs_path": sum(p == list(path) for (_, path), p in zip(examples, ps)) / len(examples),
+                  "success_dev": sum(ok[0::2]) / max(1, len(ok[0::2])),
+                  "success_test": sum(ok[1::2]) / max(1, len(ok[1::2])),
+                  "num_dev": len(ok[0::2]), "num_test": len(ok[1::2])}
+    return out
 
 
 def run(name: str, model_cfg: SeqModelConfig, cfg: TrainConfig, *, device: str, out_dir: str) -> dict:
@@ -534,10 +598,22 @@ def run(name: str, model_cfg: SeqModelConfig, cfg: TrainConfig, *, device: str, 
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     ema = EMA(model, cfg.ema_decay) if cfg.ema_decay else None
 
-    start = time.time()
+    # the training clock: monotonic, on macOS mach_absolute_time, which stops while the computer sleeps (lid closed),
+    # so a sleep does not count as training time of a run with budget_seconds
+    start = time.monotonic()
+    steps_done, warm_end = 0, None  # warm_end: budget runs, the time at the end of the warm-up
     for step in range(cfg.steps):
+        progress = None
+        if cfg.budget_seconds:
+            elapsed = time.monotonic() - start
+            if elapsed >= cfg.budget_seconds:
+                break
+            if step == cfg.warmup_steps:
+                warm_end = elapsed
+            if warm_end is not None:
+                progress = (elapsed - warm_end) / max(1e-9, cfg.budget_seconds - warm_end)
         for group in opt.param_groups:
-            group["lr"] = lr_at(step, cfg)
+            group["lr"] = lr_at(step, cfg, progress)
         rows = rng.integers(0, len(inp), cfg.batch_size)
         idx = torch.from_numpy(rows).to(device)
         x, y = inp[idx], tgt[idx]
@@ -583,20 +659,25 @@ def run(name: str, model_cfg: SeqModelConfig, cfg: TrainConfig, *, device: str, 
         opt.step()
         if ema:
             ema.update()
+        steps_done = step + 1
         if step % 1000 == 0 or step == cfg.steps - 1:
             tok_acc = (logits.argmax(-1) == y)[acc_on].float().mean().item()
             print(f"[{name}] step {step:6d}  loss {loss.item():.4f}  token acc {tok_acc:.3f}  "
-                  f"{time.time() - start:.0f}s", flush=True)
+                  f"lr {lr_at(step, cfg, progress):.2e}  {time.monotonic() - start:.0f}s", flush=True)
 
-    train_seconds = time.time() - start
+    _sync(device)
+    train_seconds = time.monotonic() - start
+    print(f"[{name}] {steps_done} training steps in {train_seconds / 3600:.2f} h", flush=True)
     with ema.applied() if ema else contextlib.nullcontext():
+        torch.save(model.state_dict(), os.path.join(out_dir, "model.pt"))  # before the evaluation, which can fail
         results = {str(k): evaluate(model, grid, val[k], canvas_len, cfg, device) for k in KS}
-        torch.save(model.state_dict(), os.path.join(out_dir, "model.pt"))
     summary = {
         "name": name,
         "num_params": num_params,
         "train_seconds": train_seconds,
-        "eval_seconds": time.time() - start - train_seconds,
+        "steps_done": steps_done,
+        "device": device,
+        "eval_seconds": time.monotonic() - start - train_seconds,
         "canvas_len": canvas_len,
         "model": model_cfg.to_dict(),
         "train": {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(cfg).items()},
@@ -618,18 +699,70 @@ def print_table(summary: dict):
     print(flush=True)
 
 
+# the two decoders of the final table (as greedy CTC and AED+CTC in the ASR report): one pass of 10 block applications
+# and 32 steps with re-noising (320); the insertion model: at most 8 and 16 passes
+_BUDGET_DECODERS = {"mdm": ("argmax-1", "confrn-32"), "loopdiff": ("4", "cold4rn-32"), "insert": ("ins-8", "ins-16")}
+
+
+def budget_table(out: str, names: Sequence[str]) -> str:
+    """
+    The final test as markdown: per model the steps that fit into the training time, and four numbers as in the ASR
+    report, two decoders x the dev and test halves of the held-out pairs (success in %, pooled over K); then every
+    evaluated decoder per K (all held-out pairs).
+    """
+    head = ["| Model | Parameters | Steps | Training h | Decoders | First: dev / test | Second: dev / test |",
+            "|---|---|---|---|---|---|---|"]
+    per_k = ["| Model [decoding] | K=2 | K=7 | K=12 |", "|---|---|---|---|"]
+    for name in names:
+        path = os.path.join(out, name, "results.json")
+        r = json.load(open(path)) if os.path.exists(path) else {}
+        if "results" not in r:
+            continue
+        res, decoders = r["results"], _BUDGET_DECODERS[r["train"]["mode"]]
+
+        def pooled(v, part):
+            n = sum(res[k][v][f"num_{part}"] for k in res)
+            return 100 * sum(res[k][v][f"success_{part}"] * res[k][v][f"num_{part}"] for k in res) / n
+
+        cells = [f"{pooled(v, 'dev'):.1f} / {pooled(v, 'test'):.1f}" if v in res["2"] else "-" for v in decoders]
+        head.append(f"| {name} | {r['num_params'] / 1e6:.2f}M | {r['steps_done']} | {r['train_seconds'] / 3600:.2f} "
+                    f"| {' / '.join(decoders)} | {cells[0]} | {cells[1]} |")
+        for v in res["2"]:
+            per_k.append(f"| {name} [{v}] | " + " | ".join(f"{100 * res[k][v]['success']:.1f}" for k in res) + " |")
+    return "\n".join(head + [""] + per_k)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exp", required=True, help=f"comma-separated, from {list(EXPERIMENTS)} or {list(GROUPS)}")
     parser.add_argument("--steps", type=int, help="override number of training steps")
     parser.add_argument("--device", default=default_device())
     parser.add_argument("--out", default=os.path.expanduser("~/maze_runs"))
+    parser.add_argument("--budget-hours", type=float, help="override the fixed training time of budget runs")
     args = parser.parse_args()
-    for name in [n for part in args.exp.split(",") for n in GROUPS.get(part, [part])]:
+    names = [n for part in args.exp.split(",") for n in GROUPS.get(part, [part])]
+    for name in names:
         model_cfg, cfg = EXPERIMENTS[name]
+        if cfg.budget_seconds:  # a run of the final test: skipped if done (so a restart continues with the rest)
+            if args.budget_hours:
+                cfg = replace(cfg, budget_seconds=args.budget_hours * 3600)
+            if os.path.exists(os.path.join(args.out, name, "results.json")):
+                print(f"[{name}] done before, skipped: {os.path.join(args.out, name)}", flush=True)
+                continue
+        if cfg.maze_cells != MAZE_CELLS:  # the maze size fixes the token ids at import: run it in a new process
+            cmd = [sys.executable, "-m", f"{__package__}.train", "--exp", name, "--device", args.device, "--out", args.out]
+            cmd += ["--steps", str(args.steps)] if args.steps else []
+            subprocess.run(cmd, env={**os.environ, "FLEXMAZE_CELLS": str(cfg.maze_cells)}, check=True)
+            continue
         if args.steps:
             cfg = TrainConfig(**{**asdict(cfg), "steps": args.steps})
         run(name, model_cfg, cfg, device=args.device, out_dir=os.path.join(args.out, name))
+    budget_names = [n for n in names if EXPERIMENTS[n][1].budget_seconds]
+    if budget_names:
+        table = budget_table(args.out, budget_names)
+        print(table, flush=True)
+        with open(os.path.join(args.out, "budget_table.md"), "w") as f:
+            f.write(table + "\n")
 
 
 if __name__ == "__main__":

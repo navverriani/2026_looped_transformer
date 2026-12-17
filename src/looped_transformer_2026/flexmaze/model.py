@@ -153,7 +153,7 @@ class LoopedSeqModel(nn.Module):
                     x = self.loop_norm(x)
                 if self.cfg.self_cond and i < num_loops - 1:
                     logits = self._head(self.final_norm(x[:, -self.canvas_len :]))
-                    if i >= cut:
+                    if return_intermediate and i >= cut:  # else not kept (64 loops of logits: GPU memory)
                         intermediate.append(logits)
                     probs = logits.softmax(-1)
                     feedback = probs @ self.feedback_table() if self.cfg.structured_emb else self.feedback(probs)

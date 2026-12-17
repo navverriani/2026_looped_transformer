@@ -26,6 +26,7 @@ Not stated in the paper, chosen here:
 
 from __future__ import annotations
 
+import os
 import random
 from collections import deque
 from typing import Dict, List, Sequence, Tuple
@@ -89,7 +90,8 @@ def division_maze(m, n, seed=2025, extra_door_frac=0.5):
 
 # ----------------------------------------------------------------------------------------------------------------
 
-SIDE = 41
+MAZE_CELLS = int(os.environ.get("FLEXMAZE_CELLS", "20"))  # m = n cells per side; the benchmark: 20, a 41x41 grid
+SIDE = 2 * MAZE_CELLS + 1
 NUM_CELLS = SIDE * SIDE  # cell tokens 0 .. NUM_CELLS-1: row * SIDE + col
 PAD, SEP, MASK = NUM_CELLS, NUM_CELLS + 1, NUM_CELLS + 2
 VOCAB = NUM_CELLS + 3
@@ -102,8 +104,11 @@ Cell = Tuple[int, int]
 
 
 def get_maze() -> np.ndarray:
-    """The fixed maze of the benchmark: uint8 [41, 41], 1 = wall (invalid), 0 = valid."""
-    return division_maze(20, 20)
+    """
+    The fixed maze of the benchmark: uint8 [SIDE, SIDE], 1 = wall (invalid), 0 = valid; 41x41 by default. A larger
+    maze (not in the paper): environment variable FLEXMAZE_CELLS (read at import, it sets all token ids).
+    """
+    return division_maze(MAZE_CELLS, MAZE_CELLS)
 
 
 def bfs(grid: np.ndarray, start: Cell) -> Dict[Cell, Cell]:
