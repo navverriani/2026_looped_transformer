@@ -11,7 +11,7 @@ from returnn.frontend.decoder.transformer import FeedForwardGated, TransformerDe
 from returnn.frontend.encoder.conformer import ConformerConvSubsample, ConformerEncoder, ConformerEncoderLayer
 from returnn.frontend.encoder.transformer import TransformerEncoderLayer
 
-from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder, LoopLayers, loop_ctc_layers
+from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder, LoopLayers, commit_probs, loop_ctc_layers, noisy_probs, pass_distill_loss
 from looped_transformer_2026.looped_encoder import LoopedConformerEncoder, attach_posterior_feedback
 from test_looped_encoder import seq_lens_dim, batch_dim
 
@@ -68,7 +68,7 @@ def copy_params(src, dst, name):
         p.raw_tensor.data.copy_(params[name(n)].raw_tensor.data)
 
 
-def train_step(model, aux):
+def train_step(model, aux, extra_losses=()):
     from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.aed import aed_training
 
     time = seq_lens_dim("time", [16000, 12000])
@@ -78,7 +78,7 @@ def train_step(model, aux):
     rf.init_train_step_run_ctx(train_flag=True)
     aed_training(model=model, data=audio, data_spatial_dim=time, targets=targets, targets_spatial_dim=targets_dim)
     losses = rf.get_run_ctx().losses
-    assert sorted(losses) == sorted(["ce", "fer"] + [f"ctc_{i}" for i in aux])
+    assert sorted(losses) == sorted(["ce", "fer", *extra_losses] + [f"ctc_{i}" for i in aux])
     total = sum(loss.get_summed_loss().raw_tensor for loss in losses.values() if not loss.as_error)
     total.backward()
     assert torch.isfinite(total)
@@ -89,7 +89,7 @@ def aed_model(aux, **opts):
     from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.aed import Model
 
     return Model(
-        enc_build_dict=enc_dict(LoopEncoder, trafo, groups=[(1, 1), (2, 2), (1, 1)], norm=norm, **opts),
+        enc_build_dict=enc_dict(LoopEncoder, trafo, groups=[(1, 1), (2, 2), (1, 1)], **{"norm": norm, **opts}),
         dec_build_dict=rf.build_dict(TransformerDecoder, num_layers=1, model_dim=32, dropout=0.0, att_dropout=0.0),
         target_dim=vocab,
         blank_idx=10,
@@ -382,3 +382,181 @@ def test_aed_train_step_feedback(feedback, aux):
         attach_posterior_feedback(model, layers=model.encoder.layers, ctc_output_layer=model.enc_aux_logits_6)
         train_step(model, aux)
         assert model.feedback_proj.weight.raw_tensor.grad.abs().sum() > 0
+
+
+def frame_probs(packed):
+    time = seq_lens_dim("time", [400, 250])
+    probs = rf.softmax(rf.random_normal([batch_dim, time, vocab], feature_dim=vocab), axis=vocab)
+    return (rf.pack(probs, dims=[batch_dim, time]) if packed else probs), time
+
+
+def frames(x, time):
+    x = rf.unpack(x) if rf.is_packed(x) else x
+    x = x.copy_transpose([batch_dim, time, vocab]).raw_tensor
+    return torch.cat([x[0, :400], x[1, :250]])
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_noisy_probs(packed):
+    probs, time = frame_probs(packed)
+    p = frames(probs, time)
+    assert noisy_probs(probs, 0.0, kind="mask") is probs
+    assert (frames(noisy_probs(probs, 1.0, kind="mask"), time) == 0).all()
+    out = noisy_probs(probs, 0.5, kind="mask")
+    assert rf.is_packed(out) == packed
+    out = frames(out, time)
+    zero = (out == 0).all(-1)
+    assert torch.equal(out[~zero], p[~zero]) and 0.4 < zero.float().mean() < 0.6
+    out = noisy_probs(probs, 1.0, kind="sample")
+    assert rf.is_packed(out) == packed
+    out = frames(out, time)
+    assert torch.equal(out.sum(-1), torch.ones(650)) and set(out.unique().tolist()) == {0.0, 1.0}
+
+
+def test_noisy_probs_sample_distribution():
+    time = Dim(20_000, name="time")
+    p = torch.tensor([0.5, 0.25, 0.1, 0.08, 0.04, 0.03, 0.0, 0.0, 0.0, 0.0])
+    probs = rf.convert_to_tensor(p.expand(20_000, 10).clone(), dims=[time, vocab], feature_dim=vocab)
+    mean = noisy_probs(probs, 1.0, kind="sample").raw_tensor.mean(0)
+    assert torch.allclose(mean, p, atol=0.02) and (mean[6:] == 0).all()
+
+
+def recorded_feedback(train, config=None, **opts):
+    feat, time = Dim(3, name="feat"), Dim(5, name="time")
+    groups = [(1, 1), (1, 3), (1, 2), (1, 1)]
+    layers = LoopLayers([Identity(feat) for _ in range(4)], groups=groups, feedback="every_pass", **opts)
+    changes = []
+
+    def feedback(x, change=None):
+        changes.append(change)
+        return x * 0.0
+
+    layers.feedback = feedback
+    with global_config_ctx(Config(config or {})):
+        rf.init_train_step_run_ctx(train_flag=train)
+        layers(rf.random_normal([time, feat]), spatial_dim=time)
+    return changes
+
+
+def test_feedback_noise_schedule():
+    opts = dict(feedback_noise="mask")
+    time = Dim(20_000, name="time")
+    ones = rf.ones([time, vocab], feature_dim=vocab)
+    changes = recorded_feedback(True, **opts)
+    levels = [1.0 - change(ones).raw_tensor.mean().item() for change in changes]
+    assert levels == pytest.approx([1.0, 0.8, 0.6, 0.4, 0.2, 0.0], abs=0.02)
+    assert levels[0] == 1.0 and levels[-1] == 0.0
+    changes = recorded_feedback(True, feedback_noise_start=0.5, **opts)
+    levels = [1.0 - change(ones).raw_tensor.mean().item() for change in changes]
+    assert levels == pytest.approx([0.5, 0.4, 0.3, 0.2, 0.1, 0.0], abs=0.02)
+    assert recorded_feedback(False, **opts) == [None] * 6
+    assert None not in recorded_feedback(False, config={"looped_feedback_noise": True}, **opts)
+    assert recorded_feedback(True) == [None] * 6
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_commit_probs(packed):
+    probs, time = frame_probs(packed)
+    p = frames(probs, time)
+    hard = torch.nn.functional.one_hot(p.argmax(-1), 10).float()
+    out = commit_probs(probs, 0.4)
+    assert rf.is_packed(out) == packed
+    confident = p.max(-1).values >= 0.4
+    assert 0 < confident.sum() < len(confident)
+    assert torch.equal(frames(out, time), torch.where(confident[:, None], hard, p))
+    assert torch.equal(frames(commit_probs(probs, 0.0), time), hard)
+
+
+def test_feedback_commit_schedule():
+    time = Dim(101, name="time")
+    best = torch.linspace(0.0, 1.0, 101)[:, None]
+    raw = torch.cat([best, (1.0 - best).expand(101, 9) / 9], dim=1)
+    probs = rf.convert_to_tensor(raw, dims=[time, vocab], feature_dim=vocab)
+    for train in (True, False):
+        counts = []
+        for change in recorded_feedback(train, feedback_commit=True):
+            counts.append((change(probs).raw_tensor.max(-1).values == 1.0).sum().item())
+        assert counts[-1] == 101 and counts == sorted(counts) and len(set(counts)) > 3
+        assert counts[0] == (raw.max(-1).values >= 1.0 - 1.0 / 6).sum()
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        dict(feedback_noise="mask"),
+        dict(feedback_noise="sample"),
+        dict(feedback_commit=True),
+        dict(feedback_noise="mask", feedback_commit=True),
+        dict(rectified=True),
+    ],
+)
+def test_aed_train_step_feedback_change(opts):
+    aux = [1, 3, 5, 6]
+    with global_config_ctx(Config({"aux_loss_layers": aux})):
+        model = aed_model(aux, feedback="every_pass", injection=True, **opts)
+        attach_posterior_feedback(model, layers=model.encoder.layers, ctc_output_layer=model.enc_aux_logits_6)
+        train_step(model, aux)
+        assert model.feedback_proj.weight.raw_tensor.grad.abs().sum() > 0
+
+
+class Affine(Identity):
+    def __call__(self, x, *, spatial_dim):
+        return x * 2.0 + 1.0
+
+
+def test_rectified():
+    feat, time = Dim(3, name="feat"), Dim(5, name="time")
+    x = rf.random_normal([time, feat])
+    groups = [(1, 1), (1, 4), (1, 1)]
+
+    def layers(**opts):
+        return LoopLayers([Identity(feat), Affine(feat), Identity(feat)], groups=groups, **opts)
+
+    def expected(injection=0.0, feedback=0.0):
+        start = state = x.raw_tensor
+        h = (state * (1.0 + feedback)) * 2.0 + 1.0
+        outs = [h]
+        for k in range(3):
+            eta = 1.0 / (4 - k)
+            state = (1.0 - eta) * state + eta * h
+            h = (state + feedback * h + injection * start) * 2.0 + 1.0
+            outs.append(h)
+        return outs
+
+    out = {}
+    y = layers(rectified=True)(x, spatial_dim=time, collected_outputs=out)
+    for i, h in enumerate(expected()):
+        assert torch.allclose(out[str(i + 1)].raw_tensor, h)
+    assert torch.allclose(y.raw_tensor, expected()[-1])
+    both = layers(rectified=True, injection=True, feedback="every_pass")
+    both.feedback = lambda v: v * 0.3
+    y = both(x, spatial_dim=time).raw_tensor
+    assert torch.allclose(y, expected(injection=0.5, feedback=0.3)[-1] * 1.3)
+    a = LoopLayers([Affine(feat) for _ in range(2)], groups=[(1, 1), (1, 1)], rectified=True)
+    b = LoopLayers([Affine(feat) for _ in range(2)], groups=[(1, 1), (1, 1)])
+    assert torch.equal(a(x, spatial_dim=time).raw_tensor, b(x, spatial_dim=time).raw_tensor)
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_pass_distill_loss(packed):
+    last, time = frame_probs(packed)
+    other = rf.softmax(rf.log(last) * 0.5, axis=vocab)
+    loss = pass_distill_loss([last, other, other], last)
+    assert rf.is_packed(loss) == packed
+    raw = (rf.unpack(loss) if packed else loss).copy_transpose([batch_dim, time]).raw_tensor
+    p, q = frames(last, time), frames(other, time)
+    expected = 2 * torch.nn.functional.kl_div(q.log(), p, reduction="none").sum(-1)
+    assert torch.allclose(torch.cat([raw[0, :400], raw[1, :250]]), expected, atol=1e-5) and expected.min() > 0
+
+
+def test_aed_train_step_pass_distill():
+    aux = [1, 3, 5, 6]
+    with global_config_ctx(Config({"aux_loss_layers": aux})):
+        model = aed_model(aux, norm=None, feedback="every_pass", injection=True, pass_distill=1.0)
+        attach_posterior_feedback(model, layers=model.encoder.layers, ctc_output_layer=model.enc_aux_logits_6)
+        train_step(model, aux, extra_losses=["pass_distill"])
+        loss = rf.get_run_ctx().losses["pass_distill"]
+        assert loss.scale == 1.0 and loss.get_mean_loss().raw_tensor > 0
+        rf.init_forward_step_run_ctx()
+        time = seq_lens_dim("time", [16000, 12000])
+        model.encode(rf.random_normal([batch_dim, time]), in_spatial_dim=time)

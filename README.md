@@ -46,6 +46,9 @@ src/looped_transformer_2026/
     ├── looped_transformer_david.py           # the 25 encoders on LibriSpeech and on Loquacious, tables of the report
     ├── looped_transformer_oleksandr.py       # looped encoders with half the parameters at equal compute
     ├── looped_transformer_oleksandr_kuma.py  # the same on one L40S of the Kuma cluster (the runs of the report)
+    ├── looped_transformer_oleksandr_feedback.py  # variants of the feedback and the state between the passes (one H100),
+    │                                         #   guide: experiment_notes/oleksandr_feedback.md
+    ├── looped_transformer_oleksandr_feedback_test.py  # short test of these on one L40S of Kuma
     ├── looped_transformer_david_kuma.py, looped_transformer_david_fzj.py,
     │   looped_transformer_albert.py, looped_transformer_taha.py   # further recipes, not used for the report
     └── aed_base.py, ctc.py                   # first baselines of the project

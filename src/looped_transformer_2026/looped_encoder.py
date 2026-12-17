@@ -257,7 +257,13 @@ def attach_posterior_feedback(model: rf.Module, *, layers: LoopedLayers, ctc_out
     else:
         raise ValueError(f"{layers}: invalid posterior_feedback {layers.posterior_feedback!r}")
     model.feedback_proj = proj
-    layers.feedback = lambda x: proj(rf.softmax(ctc_output_layer(x), axis=wb_target_dim))
+
+    def feedback(x: Tensor, change: Optional[Callable[[Tensor], Tensor]] = None) -> Tensor:
+        probs = layers.ctc_probs(x)
+        return proj(change(probs) if change else probs)
+
+    layers.ctc_probs = lambda x: rf.softmax(ctc_output_layer(x), axis=wb_target_dim)
+    layers.feedback = feedback
 
 
 class DepthFiLM(rf.Module):
