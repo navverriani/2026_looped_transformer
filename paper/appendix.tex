@@ -32,7 +32,6 @@ Experiment or record & Appendix & Page \\
 \hyperref[app:kuma]{Parameter and inference depth studies} & \ref{app:kuma} & \pageref{app:kuma}\\
 \hyperref[app:negative]{Implementation lessons} & \ref{app:negative} & \pageref{app:negative}\\
 \hyperref[app:ai]{AI use statement} & \ref{app:ai} & \pageref{app:ai}\\
-\hyperref[app:contrib]{Author contributions} & \ref{app:contrib} & \pageref{app:contrib}\\
 \bottomrule
 \end{tabular*}
 \end{center}
@@ -206,7 +205,56 @@ Joint search yields up to another 0.3 points (\Cref{tab:decoding}). \Cref{fig:we
 The difference between the baseline and the two-loop model with prelude injection shrinks from 0.28 points with greedy decoding to 0.03 points with joint search.
 \Cref{tab:ctc-depth} lists the validation losses underlying \Cref{fig:ctc-depth}.
 
-\input{tables/decoding}
+\begin{table*}[p]
+\centering
+\begin{minipage}[t]{\columnwidth}
+  \vspace{0pt}
+  % The generated table supplies its own caption and label inside this float.
+  \renewenvironment{table}[1][]{}{}
+  \input{tables/decoding}
+\end{minipage}\hfill
+\begin{minipage}[t]{\columnwidth}
+  \vspace{0pt}
+  \centering
+  \textbf{How much does the decoder improve WER?}\par
+  \smallskip
+  \footnotesize LibriSpeech test-other, reduction in percentage points\par
+  \medskip
+  \begin{tikzpicture}[x=5.9cm,y=0.61cm,font=\footnotesize]
+    \definecolor{rescoreblue}{HTML}{346DA4}
+    \definecolor{jointgold}{HTML}{DD872C}
+    \fill[rescoreblue] (-.35,6.1) rectangle ++(.04,.42);
+    \node[anchor=west] at (-.30,6.31) {AED rescoring};
+    \fill[jointgold] (.16,6.1) rectangle ++(.04,.42);
+    \node[anchor=west] at (.21,6.31) {Additional gain from joint search};
+    \foreach \x in {0,0.2,0.4,0.6,0.8}{
+      \draw[black!17] (\x,-.46) -- (\x,5.55);
+      \node[below] at (\x,-.46) {\x};
+    }
+    \newcommand{\gainrow}[3]{%
+      \pgfmathsetmacro{\resc}{#3{ctc_test_other}-#3{rescore_test_other}}
+      \pgfmathsetmacro{\joint}{#3{ctc_test_other}-#3{joint_test_other}}
+      \node[anchor=east] at (0,#1) {#2};
+      \fill[rescoreblue] (0,#1-.29) rectangle (\resc,#1+.29);
+      \fill[jointgold] (\resc,#1-.29) rectangle (\joint,#1+.29);
+      \node[anchor=west,inner sep=2pt] at (\joint,#1)
+        {\pgfmathprintnumber[fixed,precision=2,zerofill]{\joint}};
+    }
+    \gainrow{5}{Baseline}{\base}
+    \gainrow{4}{One loop, plain}{\lp}
+    \gainrow{3}{One loop, SC + PI}{\inj}
+    \gainrow{2}{Two loops, plain}{\two}
+    \gainrow{1}{Two loops, SC + PI}{\twoi}
+    \gainrow{0}{Two loops, SC + PI + PE}{\twoe}
+  \end{tikzpicture}\par
+  \medskip
+  \raggedright
+  All loops shown here use three passes. SC denotes self-conditioning, PI prelude injection and PE pass embeddings. Bar lengths show the total WER reduction from greedy CTC to joint search.\par
+  \medskip
+  \textbf{Where the gap narrows.}
+  Rescoring lowers WER by 0.62 points for the baseline and 0.39 for two loops with SC and PI. This accounts for 0.23 of the 0.25 points by which the gap narrows. Joint search accounts for the remaining 0.02 points.
+\end{minipage}
+\end{table*}
 \input{tables/ctc-depth}
 
 \begin{figure*}[t]
@@ -317,8 +365,3 @@ We removed the bottleneck by increasing the number of processes and restricting 
 \label{app:ai}
 
 We used Claude Code and OpenAI Codex to help draft and revise the report from our notes, discuss possible explanations for the results, check references and compare claims with the recorded scores. Claude Code also assisted with implementing and testing the encoder and training recipes, monitoring cluster jobs and diagnosing failures. We used these tools to prepare tables and figures and to check the compiled report. We chose the experiments and ran the models. The reported measurements come from those runs. We take responsibility for the interpretation and the final content of this work.
-
-\section{Contributions of the Authors}
-\label{app:contrib}
-
-D.~N. developed the training budget protocol and grouped loop encoder, ran the 25 configurations on both corpora and wrote the report. O.~K. implemented partial RoPE, the initial looped encoder and the adaptation of~\cite{kaloga2026larm}, and ran the parameter and inference depth studies on Kuma. T.~A. conducted additional experiments on iterative refinement outside the scope of this report.
