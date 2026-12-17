@@ -1,4 +1,4 @@
-% appendix of report.tex: details for reproduction, all result tables, the Kuma and maze runs, negative results, AI usage
+% appendix of report.tex: details for reproduction, all result tables, the Kuma runs, negative results, AI usage
 \setlength{\tabcolsep}{3pt}
 % many floats and little text between them: let floats fill the pages
 \setcounter{topnumber}{6}
@@ -15,153 +15,107 @@
 \section{Reproducibility}
 \label{app:repro}
 
-\textbf{Code.}
-All code is in the repository of the project,
-under \path{src/looped_transformer_2026/}.
-\path{encoder.py} has the loop encoder (\path{LoopEncoder}),
-\path{train.py} the budget training and the recognition,
-\path{jobs/epoch_time.py} and \path{jobs/train_budget.py} the two jobs of the budget protocol,
-and \path{configs.py} all model and training settings.
-Every experiment of \Cref{tab:main} is one call in \path{sis_recipe/looped_transformer_david.py}.
-Experiments run as a Sisyphus graph.
-One command,
-\texttt{python ./sis manager} with the path of this recipe,
-runs timing, training, recognition and scoring of all models,
-and registers the tables of this report as outputs.
-Its README describes the setup of the directory, the environment and the data.
-All tables, all plots and the measured values quoted in the text are generated from these outputs by \path{paper/scripts/}.
-Only differences between two values are computed by hand.
+\textbf{Running the experiments.}
+The implementation lives under \path{src/looped_transformer_2026/}.
+The class \path{LoopEncoder} in \path{encoder.py} defines the block groups.
+Model and optimization settings are in \path{configs.py}, and \path{train.py} handles training and recognition.
+The jobs in \path{jobs/epoch_time.py} and \path{jobs/train_budget.py} estimate throughput and set the training duration.
 
-\textbf{Data and features.}
-LibriSpeech \cite{panayotov2015librispeech}: 960\,h of training data,
-utterances longer than 19.5\,s or 75 labels are dropped in training.
-Loquacious \cite{parcollet2025loquacious}: the large training set of 25\,000\,h, no cap on the labels.
-Features are 80-dimensional log-mel filterbanks with 10\,ms shift and batch normalization on the features.
-Labels are 10k SentencePiece units \cite{kudo-richardson-2018-sentencepiece}.
-On LibriSpeech we use speed perturbation with factors 0.7 to 1.1 in steps of 0.1 and sampling of the label segmentation,
-on Loquacious neither.
-SpecAugment \cite{Park2019SpecaugmentOL} is used on both.
+Each configuration in \Cref{tab:main} corresponds to a call in \path{sis_recipe/looped_transformer_david.py}.
+After setting up the environment and datasets as described in the README, run \texttt{python ./sis manager} with the recipe path.
+Sisyphus schedules timing, training, recognition and scoring, then registers the result tables.
+Scripts in \path{paper/scripts/} generate tables, figures and the measured values used in the text.
+We compute differences between reported values by hand.
 
-\textbf{Model.}
-Frontend: three convolution layers (32, 64, 64 channels) with 6$\times$ downsampling in time, so 60\,ms frames.
-Encoder: 16 Conformer blocks \cite{Gulati+Qin+:2020conformer},
-dimension 1024, 8 attention heads, feed-forward layers with squared ReLU and without bias,
-RoPE on half of the 128 dimensions of each head, no dropout, 389M parameters.
-Decoder: 6 Transformer layers of dimension 1024 with RMSNorm, gated feed-forward layers and RoPE,
-with one auxiliary cross-entropy after layer 3.
-Looped encoders use the same blocks and only change the groups and the positions of the CTC losses.
-Self-conditioning adds one linear layer from the 10k labels to the model dimension (10M parameters).
+\textbf{Data preparation.}
+We train on the 960\,h LibriSpeech corpus~\cite{panayotov2015librispeech}, excluding training utterances longer than 19.5\,s or containing more than 75 labels.
+For the 25\,000\,h Loquacious training set~\cite{parcollet2025loquacious}, we impose no label limit.
+We extract 80 log-mel features every 10\,ms, apply batch normalization and use 10k SentencePiece units~\cite{kudo-richardson-2018-sentencepiece}.
+Both corpora use SpecAugment~\cite{Park2019SpecaugmentOL}.
+On LibriSpeech we also sample label segmentations and vary playback speed from 0.7 to 1.1 in increments of 0.1.
 
-\textbf{Training.}
-One NVIDIA H100 per training,
-mixed precision (bfloat16),
-packed tensors, a compiled model and CUDA graphs as in \cite{Zeyer2026TextUtilPseudoSpeechEnc}.
-One batch has at most 16M audio samples (about 1000\,s), 4352 labels and 128 sequences,
-which gives about 90 sequences per batch on LibriSpeech.
-Optimizer: Muon \cite{jordan2024muon} with weight decay 0.0063.
-Learning rate: linear warmup to the peak of $5 \cdot 10^{-3}$ over the first 45\,\% of the training,
-linear decay over the next 45\,\%,
-and a final linear decay to a small value.
-Loss: label-smoothed cross-entropy of the decoder, the auxiliary cross-entropy and all CTC losses, each with scale 1.
-We use the last checkpoint and do not average checkpoints.
-We took these values from the baseline of the hosting lab and did not tune them per model.
-A search per model would not have fit into the budget of the project,
-and equal settings keep the comparison simple.
+\textbf{Architecture.}
+Three convolutional layers with 32, 64 and 64 channels produce one frame every 60\,ms.
+The 389M-parameter baseline encoder has 16 Conformer blocks~\cite{Gulati+Qin+:2020conformer} of width 1024, with eight attention heads, bias-free feed-forward layers, squared ReLU activations and no dropout.
+RoPE acts on 64 of the 128 dimensions per head.
+The decoder has six Transformer layers of width 1024 with RMSNorm, gated feed-forward layers and RoPE.
+An auxiliary prediction head follows decoder layer three.
+Self-conditioning adds a linear projection from the 10k token probabilities to the encoder dimension, adding about 10M parameters.
 
-\textbf{Budget protocol.}
-A first job trains the exact configuration for two epochs
-and measures the time between the checkpoints of epoch 1 and epoch 2,
-which includes evaluation and the writing of the checkpoint.
-A second job sets the number of epochs to $\lfloor 25\,\mathrm{h} / \text{this time} \rfloor$,
-stretches the learning rate schedule over them and trains.
-For almost all models the measured epoch was slower than the later ones,
-so the trainings took 19.5 to 24.2\,h of training steps (\Cref{tab:loops,tab:baselines}).
-Only the wide Transformer++ was slower in training than in the measurement and took \tppw{hours}\,h.
-This measurement varies between nodes and runs:
-the two loops with a CTC loss after every pass and their variants with full backpropagation,
-all with 32 block applications,
-got 50 to 64 epochs on LibriSpeech.
-Differences in epochs of this size are therefore noise of the protocol and not a property of the model.
+\textbf{Optimization.}
+We compile the model and use packed tensors, bfloat16 mixed precision and CUDA graphs~\cite{Zeyer2026TextUtilPseudoSpeechEnc}.
+A batch contains at most 16M audio samples (about 1000\,s), 4352 labels and 128 sequences.
+The average LibriSpeech batch contains about 90 sequences.
+We use Muon~\cite{jordan2024muon} with weight decay 0.0063.
+The learning rate increases linearly to $5\cdot10^{-3}$ during the first 45\,\% of training, decreases linearly for the next 45\,\% and decays further during the final 10\,\%.
+We sum the label-smoothed decoder cross-entropy, auxiliary cross-entropy and all CTC losses with unit weights.
+We keep the lab's baseline hyperparameters across architectures and evaluate the final checkpoint without averaging.
 
-\textbf{Search and scoring.}
-Greedy CTC: best path of the CTC output after the last block, no language model.
-AED rescoring: the 64-best list of a CTC beam search, rescored with the decoder.
-AED+CTC: joint time-synchronous search with both models.
-Its AED scale is tuned for the rescoring on dev-other (LibriSpeech) or dev (Loquacious).
-WER is computed with sclite.
+\textbf{Estimating the epoch budget.}
+For each configuration, a pilot job measures the time $t$ between the first and second checkpoints, including evaluation and checkpoint writing.
+A fresh job trains for $\lfloor25\,\mathrm{h}/t\rfloor$ epochs with the schedule scaled to this duration.
+Most runs completed epochs faster than the pilot and spent 19.5 to 24.2\,h on training steps (\Cref{tab:loops,tab:baselines}).
+The wide Transformer++ took \tppw{hours}\,h.
+Node and run variability affected the estimates. For example, two-loop variants with full backpropagation and 32 block applications received 50 to 64 epochs on LibriSpeech.
+We therefore report epoch counts alongside WER.
 
-\textbf{Compute.}
-Every training has a budget of 25 GPU hours:
-25 trainings on LibriSpeech and 25 on Loquacious,
-about 1250 GPU hours in total,
-plus two epochs of timing and the recognition for each.
-We ran them on the H100 nodes of the CLAIX-2023 cluster of RWTH Aachen University.
-\Cref{app:kuma} used one L40S for 55\,h per model on the Kuma cluster of EPFL,
-and \Cref{app:maze} a laptop (Apple M4) and Kaggle notebooks.
+\textbf{Decoding and evaluation.}
+Greedy CTC uses the final encoder output without an external language model.
+For AED rescoring, we score the 64 best hypotheses from CTC beam search with the attention decoder.
+Joint decoding combines AED and CTC scores during time-synchronous search.
+We select the decoder scale on LibriSpeech dev-other or Loquacious dev and compute WER with sclite.
+We reserve the test sets for evaluation.
+Each ASR configuration has one run, so we cannot estimate variability across random seeds.
 
-\textbf{Evaluation protocol.}
-No test set was used for any decision.
-Only the AED scale of the joint search is tuned, on the dev sets.
-Every model is trained once.
-As a yardstick for the noise between runs we use the spread between the three Conformers without a loop (\Cref{sec:setup}).
-
+\textbf{Compute resources.}
+The main study allocates 25 GPU-hours to each of 25 configurations on each corpus, totaling 1250 GPU-hours before pilot runs and recognition.
+We use NVIDIA H100 GPUs on RWTH Aachen University's CLAIX-2023 cluster.
+The smaller encoders in \Cref{app:kuma} use one L40S on EPFL's Kuma cluster with a 55\,h budget per model.
 
 \section{Variants of the Two Loops}
 \label{app:variants}
 
-\Cref{fig:experiments} shows all experiments and how they follow from the baseline,
-and \Cref{fig:passes} the input of a pass.
-Five more encoders change one or two parts of the two loops with all additions (\Cref{tab:variants,tab:variants-depth}).
-\textit{Pass in every norm} replaces the pass embedding:
-every layer normalization of a looped block gets a learned scale and shift per pass,
-$\operatorname{LN}(x) \, (1 + \gamma_p) + \beta_p$,
-with $\gamma_p$ and $\beta_p$ zero at the start.
-With a \textit{zero initial state},
-each loop starts from zero instead of its input,
-and its input is injected before every pass.
-\textit{No coda} moves the 4 blocks of the coda into the prelude ($8 + 4 \times 3 + 4 \times 3$).
-\textit{Truncated backpropagation} \cite{geiping2025recurrentdepth} computes gradients only through the last pass of each loop.
-One more variant has both the zero initial state and truncated backpropagation.
+\Cref{fig:experiments,fig:passes} show how we construct the variants and combine the inputs to each pass.
+Starting from the two-loop model with all three mechanisms, we test five changes (\Cref{tab:variants,tab:variants-depth}).
 
-Pass in every norm and the zero initial state are within about 0.1 absolute of the two loops with prelude injection on all four numbers.
-No coda is worse on all four numbers.
-Truncated backpropagation gets more epochs but fails:
-after its first loop the CTC loss is still close to full backpropagation
-(\var{last pass}{ctc_16} vs.\ \var{all additions}{ctc_16}),
-after the three passes of the second loop it is
-\var{last pass}{ctc_20}, \var{last pass}{ctc_24} and \var{last pass}{ctc_28}
-(\var{all additions}{ctc_28} with full backpropagation).
-With the zero initial state it trains without this failure,
-but stays 0.5 to 0.8 absolute behind the zero initial state with full backpropagation.
-In that variant every pass has the same form of input.
-With the loop input as initial state the first pass has a different input,
-and with truncated backpropagation the blocks get no gradient for it.
-We have not tested whether this is the cause.
-On Loquacious the same variant trains,
-at a cost of about 0.75 absolute on test with greedy CTC and 0.6 with AED+CTC (\Cref{tab:loq-variants}).
+\textbf{Where to encode the pass number.}
+We replace the input embedding with a separate scale and offset in every layer normalization within the loop.
+For pass $p$, the output is $\operatorname{LN}(x)(1+\gamma_p)+\beta_p$, with both learned vectors initialized to zero.
+This changes WER only slightly relative to injection without a pass embedding.
+
+\textbf{How to start and end a loop.}
+We initialize each recurrent state to zero and inject the loop input on every pass, including the first.
+This gives \var{zero}{ctc_test_other}\,\% greedy WER on test-other.
+Another variant moves the four coda blocks into the prelude, yielding $8+4\times3+4\times3$.
+Removing the coda worsens all four reported LibriSpeech scores relative to the model with prelude injection.
+
+\textbf{How far to propagate gradients.}
+We backpropagate only through the last pass of each loop~\cite{geiping2025recurrentdepth}, with and without zero initialization.
+This permits more epochs, but the standard initialization fails on LibriSpeech.
+At the end of the first loop the loss is still close to that of full backpropagation (\var{last pass}{ctc_16} versus \var{all additions}{ctc_16}).
+In the second loop the successive losses are \var{last pass}{ctc_20}, \var{last pass}{ctc_24} and \var{last pass}{ctc_28}, whereas full backpropagation ends at \var{all additions}{ctc_28}.
+
+Zero initialization avoids this failure but costs 0.5 to 0.8 percentage points relative to full backpropagation with the same initialization.
+One possible explanation is that zero initialization gives every pass the same input structure.
+With standard initialization, the first pass receives a different input and lacks a direct gradient through that pass under truncation.
+We have not tested this explanation.
+On Loquacious, truncation with standard initialization increases test WER by about 0.75 points with greedy CTC and 0.6 points with joint decoding (\Cref{tab:loq-variants}).
 
 \begin{figure*}[t]
   \centering
   \input{figures/experiments}
-  \caption{\textbf{Experiments.}
-  Every box is one training with the same 25\,h budget.
-  An arrow is one step.
-  Without loops (top two rows) we change the positional encoding and the block type.
-  With loops (bottom) each box in the chain adds one change to the box before it.
-  Bottom row: the two loops with all additions with two passes per loop,
-  and their five variants.
-  Top right: the baseline with the CTC losses of the two loops,
-  as a control without a loop.}
+  \caption{\textbf{Encoder comparisons.}
+  Each box represents one training run with a 25\,h budget. Arrows connect successive changes.
+  The upper rows compare block types, positional encodings and non-looped controls.
+  The lower rows vary loop placement, pass count and the signals available to each pass.}
   \label{fig:experiments}
 \end{figure*}
 
 \begin{figure}[t]
   \centering
   \resizebox{\columnwidth}{!}{\input{figures/passes}}
-  \caption{\textbf{Input of pass $p$ of the loop body.}
-  Self-conditioning feeds back the CTC prediction of the output $h_{p-1}$ of the pass before,
-  prelude injection adds the prelude output $h_0$,
-  and the pass embedding $e_p$ tells the passes apart.}
+  \caption{\textbf{Input to pass $p$.}
+  The encoder combines the previous state $h_{p-1}$ with its projected CTC prediction, the scaled loop input $h_0$ for $p\geq2$, and the pass embedding $e_p$.}
   \label{fig:passes}
 \end{figure}
 
@@ -172,37 +126,31 @@ at a cost of about 0.75 absolute on test with greedy CTC and 0.6 with AED+CTC (\
 \section{Encoders without Loops}
 \label{app:baselines}
 
-Besides the baseline we train the Conformer with relative positional encoding,
-and with RoPE on all dimensions of a head (\Cref{tab:baselines}).
-RoPE is faster than relative positions:
-one epoch takes \base{min}\,min instead of \rel{min}\,min,
-so \base{n_ep} and \full{n_ep} epochs fit into the budget instead of \rel{n_ep}.
-Transformer++ blocks drop the convolution of the Conformer:
-pre-norm with RMSNorm, a gated feed-forward layer, RoPE on the full head, no biases.
-With 16 blocks this encoder has 208M parameters.
-For the size of the Conformer we make it deeper (30 blocks) or wider (dimension 1408).
-All three are behind all Conformers and all loops with full backpropagation:
-\tppb{aed_test_other}, \tpp{aed_test_other} and \tppw{aed_test_other}\,\% on test-other with AED+CTC
-for 16 blocks, 30 blocks and dimension 1408.
-At the size of the Conformer,
-depth helps Transformer++ and width does not.
+\textbf{Positional encoding.}
+We compare partial RoPE with relative positional encoding and full RoPE (\Cref{tab:baselines}).
+An epoch takes \base{min}\,min with partial RoPE and \rel{min}\,min with relative positions.
+The resulting budgets are \base{n_ep} epochs for partial RoPE, \full{n_ep} for full RoPE and \rel{n_ep} for relative positions.
+
+\textbf{Depth and width.}
+Our Transformer++ uses pre-normalization with RMSNorm, gated feed-forward layers and full RoPE, without biases or convolution.
+At 16 blocks and width 1024 it has 208M parameters.
+We bring it close to the Conformer's 389M parameters either by increasing depth to 30 blocks or by increasing width to 1408.
+Joint test-other WER changes from \tppb{aed_test_other}\,\% to \tpp{aed_test_other}\,\% with added depth and to \tppw{aed_test_other}\,\% with added width.
+The deeper model performs best among the three, but all trail the Conformer baseline at \base{aed_test_other}\,\%.
+The architectures differ in several respects, so this comparison cannot isolate the effect of convolution.
 
 {\setlength{\tabcolsep}{2pt}\input{tables/loops}}
 \input{tables/baselines}
 
 
-\section{All Searches and the CTC Loss at Every Position}
+\section{Decoding and Intermediate Predictions}
 \label{app:decoding}
 
-\Cref{tab:loops} has all four evaluation sets of LibriSpeech for the rows of \Cref{tab:main}.
-\Cref{tab:decoding} and \Cref{fig:wer-search} compare the three searches.
-On test-other,
-AED rescoring is \rescgain\ absolute better than greedy CTC,
-and the joint search gains up to 0.3 more.
-Differences between encoders shrink with the decoder:
-the greedy gain of two loops over the baseline (0.28 on test-other) is 0.03 in the joint search.
-\Cref{tab:ctc-depth} has the CTC loss at every position of every encoder,
-the data of \Cref{fig:ctc-depth}.
+\Cref{tab:loops} extends the main comparison to all four LibriSpeech splits.
+On test-other, rescoring a CTC beam with the attention decoder reduces WER by \rescgain\ percentage points.
+Joint search yields up to another 0.3 points (\Cref{tab:decoding,fig:wer-search}).
+The difference between the baseline and the two-loop model with prelude injection shrinks from 0.28 points with greedy decoding to 0.03 points with joint search.
+\Cref{tab:ctc-depth} lists the validation losses underlying \Cref{fig:ctc-depth}.
 
 \input{tables/decoding}
 \input{tables/ctc-depth}
@@ -216,28 +164,20 @@ the data of \Cref{fig:ctc-depth}.
 \end{figure*}
 
 
-\section{Loquacious: All Tables}
+\section{Loquacious Results by Source}
 \label{app:loquacious}
 
-\Cref{tab:loq-loops,tab:loq-variants,tab:loq-baselines} are the Loquacious counterparts of the LibriSpeech tables.
-\Cref{tab:loq-sources-ctc} splits dev and test by the corpus an utterance comes from.
-Mixed dev and test are weighted by words,
-so they are not the mean of the four sources.
-LibriSpeech part:
-two loops with two passes are the best of all encoders.
-VoxPopuli:
-all good encoders are within 0.1.
-Common Voice:
-loops lose,
-and the Conformer with RoPE on the full head is best.
-YODAS:
-most encoders with many CTC losses are 0.5 to 1.5 better than the baseline,
-with and without a loop,
-but this small set varies by more than one point between almost identical models.
-\Cref{tab:loq-sources} has the same split for the joint search.
-Its pattern is the same on Common Voice,
-where the baseline is best and the loops with three passes lose 1.1 to 2.7 on test,
-and on the LibriSpeech part two loops with two passes and the baseline are within 0.1.
+\Cref{tab:loq-loops,tab:loq-variants,tab:loq-baselines} report results on the mixed evaluation sets.
+Overall WER weights each source by its reference word count, so the aggregate can conceal changes on smaller sources.
+
+With greedy decoding, two loops with two passes each perform especially well on the LibriSpeech subset (\Cref{tab:loq-sources-ctc}).
+Leading systems differ by about 0.1 percentage points on VoxPopuli.
+On Common Voice the conventional Conformer with full RoPE has the lowest test WER.
+On YODAS several encoders improve on the baseline by 0.5 to 1.5 points, but closely related configurations can differ by more than a point on this small sample.
+
+With joint decoding, the baseline has the lowest Common Voice test WER (\Cref{tab:loq-sources}).
+The three-pass loops trail it by 1.1 to 2.7 points.
+On the LibriSpeech subset the baseline and the two-pass, two-loop model differ by less than 0.1 points.
 
 \input{tables/loq-loops}
 \input{tables/loq-variants}
@@ -246,199 +186,92 @@ and on the LibriSpeech part two loops with two passes and the baseline are withi
 {\setlength{\tabcolsep}{2pt}\input{tables/loq-sources}}
 
 
-\section{Half the Parameters on one L40S}
+\section{Reducing Encoder Size at Fixed Depth}
 \label{app:kuma}
 
-This study asks the opposite question to \Cref{sec:results}:
-at equal block applications,
-how much does sharing cost?
-All encoders apply 16 blocks.
-Our loop $2 + 4 \times 3 + 2$ has 8 distinct blocks and 196M instead of 389M encoder parameters.
-CTC losses follow every pass and the last block.
-Model and training are those of \Cref{app:repro},
-on one NVIDIA L40S (46\,GB) of the EPFL Kuma cluster,
-since the course account has no H100 nodes.
-Against the H100 setup the batch is halved and the budget is 55\,h,
-an estimate of the same amount of training.
-\Cref{tab:kuma} has the results.
-Our variant \textit{LARM} is a port of the loop of \cite{kaloga2026larm}:
-prelude injection, feedback of the CTC posteriors and depth conditioning with FiLM.
-With no prelude and no coda and the same weights,
-our port gives the same CTC outputs as their code after every pass (difference $10^{-7}$).
+We compare a 16-block Conformer with an eight-block encoder that applies its middle four blocks three times.
+Both perform 16 block applications, but the loop uses 196M encoder parameters compared with 389M for the baseline.
+We apply CTC losses after each pass and after the final block.
 
-With greedy CTC the looped encoders are close to the baseline,
-\nval{kuma}{larm}{ctc_dev_other} to \nval{kuma}{inj}{ctc_dev_other}\,\% against \nval{kuma}{base}{ctc_dev_other}\,\% on dev-other,
-and LARM is the closest.
-With the decoder the baseline is ahead by 0.14 to 0.25 on dev-other.
-Prelude injection alone and self-conditioning alone do not help here,
-their combination does.
-A random number of passes in training \cite{geiping2025recurrentdepth} needs a training without CUDA graphs,
-which is 2.2 times slower.
-This model got \nval{kuma}{rnd}{n_ep} instead of \nval{kuma}{larm}{n_ep} epochs and is about 1.1 absolute worse,
-so its result does not separate the random passes from the shorter training.
-It is the only encoder whose number of passes can be changed at recognition time (\Cref{tab:kuma-passes}).
-A second pass brings most of the gain,
-a third a little,
-and more than three change nothing.
-More passes do not hurt and do not help.
+We run this comparison on a 46\,GB NVIDIA L40S on EPFL's Kuma cluster.
+Relative to \Cref{app:repro}, we halve the batch size and allocate 55\,h per run.
+The different hardware and batch size make comparisons within \Cref{tab:kuma} more informative than comparisons with the H100 runs.
+
+Our LARM implementation follows Kaloga et al.~\cite{kaloga2026larm} in combining prediction feedback, input injection and FiLM depth conditioning.
+With identical weights and no prelude or coda, its CTC outputs agree with the reference implementation to within $10^{-7}$ after every pass.
+With greedy decoding, the combined design comes closest to the baseline on dev-other.
+Adding injection or self-conditioning individually gives smaller benefits or none.
+With joint decoding, all fixed-pass loops trail the baseline by 0.14 to 0.25 percentage points on dev-other.
+
+\textbf{Varying depth at inference.}
+We train a separate model with a random pass count~\cite{geiping2025recurrentdepth}.
+This requires disabling CUDA graphs in our implementation and slows training by a factor of 2.2.
+The model completes \nval{kuma}{rnd}{n_ep} epochs compared with \nval{kuma}{larm}{n_ep} for fixed depth.
+This difference confounds comparisons between the two training strategies.
+Holding the checkpoint fixed, however, lets us vary the number of passes at inference (\Cref{tab:kuma-passes}).
+Most of the WER reduction occurs between one and two passes, and the results change little beyond three.
 
 \begin{table*}[t]
   \centering
-  \caption{\textbf{Half the encoder parameters at equal compute}: WER [\%] on LibriSpeech,
-  55\,h on one L40S per model, 16 block applications each, last epoch, single runs.
-  Rows with + add to the loop in the second row.}
+  \caption{\textbf{LibriSpeech WER (\%) on one L40S.}
+  Each run has a 55\,h budget. Fixed-depth encoders perform 16 block applications.
+  We evaluate the final checkpoint. The first level of indentation denotes changes to the plain loop.}
   \label{tab:kuma}
   \footnotesize
   \setlength{\tabcolsep}{3.5pt}
   \input{tables/notes-kuma}
 \end{table*}
 
-% the two narrow tables side by side
-\begin{table*}[t]
-  \begin{minipage}[t]{0.48\textwidth}
-    \centering
-    \caption{\textbf{Passes at recognition time}: WER [\%] on LibriSpeech with greedy CTC
-    for the loop of \Cref{tab:kuma} trained with a random number of passes.}
-    \label{tab:kuma-passes}
-    \footnotesize
-    \setlength{\tabcolsep}{4pt}
-    \input{tables/notes-kuma-passes}
-  \end{minipage}\hfill
-  \begin{minipage}[t]{0.48\textwidth}
-    \centering
-    \caption{\textbf{Path marking}: mazes solved exactly [\%] by grid side and number of passes at test time.
-    Training on side 11 with 4 passes, last model with 10. Single runs.}
-    \label{tab:maze}
-    \footnotesize
-    \setlength{\tabcolsep}{3.5pt}
-    \input{tables/notes-maze}
-  \end{minipage}
-\end{table*}
-
-
-\section{Maze Experiments}
-\label{app:maze}
-
-\textbf{Why mazes.}
-Mazes ask the same question as the speech experiments,
-does iterating one group of blocks help,
-on a task where the needed number of steps is known:
-a longer path needs more steps of propagation.
-If a looped model learns an iterative algorithm,
-more passes should solve larger mazes \cite{bansal2022algorithm}.
-
-\textbf{Path marking (\Cref{fig:maze}, \Cref{tab:maze}).}
-A maze of $n \times n$ cells is generated by randomized depth-first search,
-so there is exactly one path between two cells.
-Input: one token per grid position (wall, free, start, goal).
-Target: for every position, on the path or not.
-Metric: exact match of all positions.
-We train on $n = 5$ (grid side 11, 100k mazes) and test on 500 mazes each of side 11, 15, 19 and 25.
-Our model has 1 prelude block, 2 shared blocks with $k$ passes and 1 coda block,
-with dimension 128, 4 heads, pre-norm with RMSNorm and two-dimensional RoPE,
-0.79M parameters.
-Training: AdamW, learning rate $10^{-3}$, 6000 steps, batch size 64.
-A model with 10 distinct blocks (1.97M parameters) is as good on the training size (99.8\,\%)
-and solves 9.8\,\% of the mazes of side 15.
-
-Findings, in the order of \Cref{tab:maze}.
-(i) A plain loop is best at exactly the passes of its training and degrades with more.
-Its state norm grows linearly with the passes,
-so the update of the coda becomes small against the state.
-(ii) Prelude injection makes more passes less harmful.
-(iii) An RMSNorm on the state after every pass removes the degradation:
-100\,\% on the training size up to 64 passes,
-16 times the passes of training.
-(iv) Larger mazes still fail with global attention,
-also for short paths,
-since the model sees relative offsets that never occurred in training.
-With local attention (radius 3) and 10 passes in training,
-accuracy on larger mazes grows with the passes far beyond those of training and saturates at 24 to 32 passes.
-Its limit is then the reliability of one step:
-mazes are either solved or the whole path is removed.
-A random number of passes in training from 1 on did not fit the training data,
-and neither noise on the weights nor noise on the state helped.
-
-\textbf{Maze benchmark of FlexMDM (\Cref{tab:flexmaze}).}
-We also use the maze planning task of \cite{kim2025flexmdm}:
-one fixed $41 \times 41$ maze that the model never sees,
-$K \in \{2, 7, 12\}$ subgoals as input,
-and a path through them as output,
-with 15k start-goal pairs per $K$ and 5\,\% held out.
-Their construction of the training paths is not fully specified,
-so our numbers are not comparable to theirs.
-All models have dimension 256.
-Our looped Transformer has 1 prelude block, 2 shared blocks with 4 passes and 1 coda block (4.5M parameters),
-and the masked diffusion model (MDM) \cite{sahoo2024simple} of the paper has 10 distinct blocks (8.8M).
-We count block applications per generated path.
-Self-conditioning,
-feeding the predicted distribution over cells back into the loop,
-is the main gain of the looped model (+14, +11 and +9 points for the three $K$).
-At equal compute it then beats MDM with one sampling step with half the parameters.
-MDM with 8 or more sampling steps is clearly better,
-since the looped model converges to a fixed point after 4 to 6 passes.
-Training the looped model with the masking of MDM,
-and fixing the most confident cells after every pass,
-combines both:
-it matches MDM with 256 steps with 20 times fewer block applications.
-Results are means over three seeds.
-
-\begin{table*}[t]
+\begin{table}[t]
   \centering
-  \caption{\textbf{Maze benchmark of FlexMDM \cite{kim2025flexmdm}}: success [\%] on held-out start-goal pairs for $K$ subgoals,
-  20k training steps, mean (min--max) over three seeds.
-  Block appl.: block applications per generated path.
-  Last row: numbers reported in \cite{kim2025flexmdm} for a setting with detours that ours does not reproduce.}
-  \label{tab:flexmaze}
+  \caption{\textbf{Passes at recognition time.} Greedy CTC WER (\%) on LibriSpeech for the model trained with a random number of passes in \Cref{tab:kuma}.}
+  \label{tab:kuma-passes}
   \footnotesize
-  \input{tables/notes-flexmaze}
-\end{table*}
+  \setlength{\tabcolsep}{4pt}
+  \input{tables/notes-kuma-passes}
+\end{table}
 
-
-\section{What Did Not Work}
+\section{Negative Results and Implementation Lessons}
 \label{app:negative}
 
-\begin{itemize}
-  \item \textbf{A third pass.} Two passes per loop are 0.2 to 0.3 better than three with two loops on Loquacious and within 0.2 of three otherwise, since they get more epochs.
-  \item \textbf{Telling the blocks their pass.} Neither a pass embedding nor a scale and shift per pass in every normalization layer helped.
-  \item \textbf{Truncated backpropagation.} Gradients only through the last pass failed with the loop input as initial state
-    and cost 0.5 to 0.8 absolute with a zero initial state (\Cref{app:variants}).
-  \item \textbf{A random number of passes.} It needs a training without CUDA graphs, which halves the epochs in the budget (\Cref{app:kuma}),
-    and on mazes it does not fit the data when the range starts at one pass (\Cref{app:maze}).
-  \item \textbf{Transformer++ encoders.} All three are behind the Conformer at equal budget (\Cref{app:baselines}).
-  \item \textbf{Our first budget protocol.} We first set the epochs from the time of 500 training steps.
-    Two runs of the same model on two nodes differed by 20\,\% in this time,
-    and the 500 steps did not include evaluation.
-    We replaced it by the time of a whole second epoch (\Cref{app:repro}), which still varies between nodes.
-  \item \textbf{Data loading.} In our first runs all models trained at the same speed regardless of their size.
-    Data loading was the bottleneck: few loader processes that each started one thread per core of the node.
-    One thread per process and more processes removed it.
-  \item \textbf{Mazes.} Noise on the weights or on the state, and global attention on larger grids (\Cref{app:maze}).
-\end{itemize}
+\textbf{Architecture.}
+A third pass did not consistently justify its training cost.
+On Loquacious, two passes per loop improved the two-loop model by roughly 0.2 to 0.3 percentage points relative to three.
+Neither input embeddings nor pass-specific normalization improved all decoding settings.
+All three Transformer++ baselines trailed the Conformer on LibriSpeech (\Cref{app:baselines}).
 
+\textbf{Training shortcuts.}
+Truncating gradients to the last pass caused the second loop to fail on LibriSpeech with standard initialization (\Cref{app:variants}).
+Varying the pass count during training reduced throughput on Kuma (\Cref{app:kuma}).
+
+\textbf{Timing.}
+Our first estimate used 500 training steps.
+The same configuration took 20\,\% longer on one node than another, and this estimate excluded evaluation.
+Timing a complete second epoch captures evaluation and checkpoint writing, although differences between nodes remain.
+
+\textbf{Data loading.}
+Initially, models of different sizes ran at nearly identical speeds.
+A small number of data loader processes each started one thread per CPU core, limiting throughput.
+We removed the bottleneck by increasing the number of processes and restricting each to one thread.
 
 \section{Use of AI Tools}
 \label{app:ai}
 
-We used a large language model as a coding and writing assistant (Claude by Anthropic, through the Claude Code command line tool),
-and state here how.
-\begin{itemize}
-  \item \textbf{Code.} We used it to write and refactor code under our design decisions:
-    the loop encoder and its options, the two jobs of the budget protocol, experiment recipes, unit tests,
-    and the ports of the reference implementations.
-    We reviewed the code,
-    and the ports are tested against the original code where it is available (\Cref{app:kuma}).
-  \item \textbf{Running experiments.} We used it to stage experiments on the clusters,
-    to watch the job queues and to find the causes of failed or slow jobs (\Cref{app:negative}).
-    Launching experiments was decided by us.
-  \item \textbf{Analysis and writing.} We used it to write the scripts that generate the tables and plots from the result files,
-    to draft and edit the text of this report, including this statement,
-    and to check the entries of the bibliography against their sources.
-  \item \textbf{Not used for.} No result was generated by a language model.
-    All numbers are read by scripts from the outputs of our own runs.
-\end{itemize}
-We are responsible for the content of this report.
+We used Anthropic's Claude through Claude Code to assist with implementation, experiment management and writing.
+We also used OpenAI Codex to revise the report, check claims against the result tables and inspect the compiled document.
 
+\textbf{Implementation.}
+We chose the model designs and used Claude to help implement and refactor the encoder, budget jobs, experiment recipes, tests and ports of reference implementations.
+We reviewed the code and compared ports against available reference code (\Cref{app:kuma}).
+
+\textbf{Experiments.}
+We decided which runs to launch.
+Claude helped stage jobs on the clusters, monitor queues and diagnose failed or slow runs (\Cref{app:negative}).
+
+\textbf{Analysis and writing.}
+We used AI assistance to develop scripts for tables and plots, draft and edit the report including this disclosure, and check references.
+All experimental results come from our own runs.
+We take responsibility for the analysis and the final text.
 
 \section{Contributions of the Authors}
 \label{app:contrib}
@@ -446,4 +279,4 @@ We are responsible for the content of this report.
 D.~N.: budget protocol, loop encoder with groups, the 25 encoders on LibriSpeech and Loquacious (\Cref{sec:results}), report.
 O.~K.: partial RoPE, first looped encoder and port of the loop of \cite{kaloga2026larm}, random number of passes,
 the runs with half the parameters on Kuma (\Cref{app:kuma}).
-T.~A.: maze experiments and the maze benchmark (\Cref{app:maze}).
+T.~A. conducted additional experiments on iterative refinement outside the scope of this report.
