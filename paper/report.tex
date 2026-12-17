@@ -328,7 +328,7 @@ We can also use looping to keep depth fixed while storing fewer weights. On Kuma
 
 \section{Conclusion and Discussion}
 
-Looping improved greedy recognition on both corpora. Our strongest configurations split the middle eight blocks into two loops and let each pass use both the previous prediction and the features that entered its loop.
+Looping beat our baseline with greedy decoding on both corpora. Our strongest configurations split the middle eight blocks into two loops and let each pass use both the previous prediction and the features that entered its loop.
 
 The benefit depends on how we decode. On LibriSpeech test-other, AED rescoring alone narrowed the two-loop lead from 0.28 to 0.05 points. Joint search reduced it to 0.03 (\Cref{tab:decoding} and \Cref{fig:wer-search}). The decoder may resolve some of the same ambiguities as feedback within the encoder.
 
