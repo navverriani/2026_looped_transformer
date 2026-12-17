@@ -11,7 +11,7 @@ from returnn.frontend.decoder.transformer import FeedForwardGated, TransformerDe
 from returnn.frontend.encoder.conformer import ConformerConvSubsample, ConformerEncoder, ConformerEncoderLayer
 from returnn.frontend.encoder.transformer import TransformerEncoderLayer
 
-from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder, LoopLayers, loop_ctc_layers
+from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder, LoopLayers, loop_ctc_layers, noisy_probs
 from looped_transformer_2026.looped_encoder import LoopedConformerEncoder, attach_posterior_feedback
 from test_looped_encoder import seq_lens_dim, batch_dim
 
@@ -379,6 +379,83 @@ def test_aed_train_step_feedback(feedback, aux):
     with global_config_ctx(Config({"aux_loss_layers": aux})):
         model = aed_model(aux, feedback=feedback, injection=True)
         assert model.enc_aux_logits_3 is model.enc_aux_logits_6
+        attach_posterior_feedback(model, layers=model.encoder.layers, ctc_output_layer=model.enc_aux_logits_6)
+        train_step(model, aux)
+        assert model.feedback_proj.weight.raw_tensor.grad.abs().sum() > 0
+
+
+def frame_probs(packed):
+    time = seq_lens_dim("time", [400, 250])
+    probs = rf.softmax(rf.random_normal([batch_dim, time, vocab], feature_dim=vocab), axis=vocab)
+    return (rf.pack(probs, dims=[batch_dim, time]) if packed else probs), time
+
+
+def frames(x, time):
+    x = rf.unpack(x) if rf.is_packed(x) else x
+    x = x.copy_transpose([batch_dim, time, vocab]).raw_tensor
+    return torch.cat([x[0, :400], x[1, :250]])
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_noisy_probs(packed):
+    probs, time = frame_probs(packed)
+    p = frames(probs, time)
+    assert noisy_probs(probs, 0.0, kind="mask") is probs
+    assert (frames(noisy_probs(probs, 1.0, kind="mask"), time) == 0).all()
+    out = noisy_probs(probs, 0.5, kind="mask")
+    assert rf.is_packed(out) == packed
+    out = frames(out, time)
+    zero = (out == 0).all(-1)
+    assert torch.equal(out[~zero], p[~zero]) and 0.4 < zero.float().mean() < 0.6
+    out = noisy_probs(probs, 1.0, kind="sample")
+    assert rf.is_packed(out) == packed
+    out = frames(out, time)
+    assert torch.equal(out.sum(-1), torch.ones(650)) and set(out.unique().tolist()) == {0.0, 1.0}
+
+
+def test_noisy_probs_sample_distribution():
+    time = Dim(20_000, name="time")
+    p = torch.tensor([0.5, 0.25, 0.1, 0.08, 0.04, 0.03, 0.0, 0.0, 0.0, 0.0])
+    probs = rf.convert_to_tensor(p.expand(20_000, 10).clone(), dims=[time, vocab], feature_dim=vocab)
+    mean = noisy_probs(probs, 1.0, kind="sample").raw_tensor.mean(0)
+    assert torch.allclose(mean, p, atol=0.02) and (mean[6:] == 0).all()
+
+
+def recorded_feedback(train, config=None, **opts):
+    feat, time = Dim(3, name="feat"), Dim(5, name="time")
+    groups = [(1, 1), (1, 3), (1, 2), (1, 1)]
+    layers = LoopLayers([Identity(feat) for _ in range(4)], groups=groups, feedback="every_pass", **opts)
+    changes = []
+
+    def feedback(x, change=None):
+        changes.append(change)
+        return x * 0.0
+
+    layers.feedback = feedback
+    with global_config_ctx(Config(config or {})):
+        rf.init_train_step_run_ctx(train_flag=train)
+        layers(rf.random_normal([time, feat]), spatial_dim=time)
+    return changes
+
+
+def test_feedback_noise_schedule():
+    opts = dict(feedback_noise="mask")
+    time = Dim(20_000, name="time")
+    ones = rf.ones([time, vocab], feature_dim=vocab)
+    changes = recorded_feedback(True, **opts)
+    levels = [1.0 - change(ones).raw_tensor.mean().item() for change in changes]
+    assert levels == pytest.approx([1.0, 0.8, 0.6, 0.4, 0.2, 0.0], abs=0.02)
+    assert levels[0] == 1.0 and levels[-1] == 0.0
+    assert recorded_feedback(False, **opts) == [None] * 6
+    assert None not in recorded_feedback(False, config={"looped_feedback_noise": True}, **opts)
+    assert recorded_feedback(True) == [None] * 6
+
+
+@pytest.mark.parametrize("opts", [dict(feedback_noise="mask"), dict(feedback_noise="sample")])
+def test_aed_train_step_feedback_change(opts):
+    aux = [1, 3, 5, 6]
+    with global_config_ctx(Config({"aux_loss_layers": aux})):
+        model = aed_model(aux, feedback="every_pass", injection=True, **opts)
         attach_posterior_feedback(model, layers=model.encoder.layers, ctc_output_layer=model.enc_aux_logits_6)
         train_step(model, aux)
         assert model.feedback_proj.weight.raw_tensor.grad.abs().sum() > 0

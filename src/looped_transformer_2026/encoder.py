@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 
 import returnn.frontend as rf
+from returnn.config import get_global_config
 from returnn.tensor import Dim
 from returnn.frontend.decoder.transformer import make_norm
 from returnn.frontend.encoder.conformer import ConformerEncoder
@@ -39,10 +40,11 @@ class LoopEncoder(ConformerEncoder):
         pass_norm=False,
         init=None,
         backprop_passes=None,
+        feedback_noise=None,
         **kwargs,
     ):
         opts = dict(injection=injection, feedback=feedback, clock=clock, film=film, pass_embedding=pass_embedding)
-        opts.update(pass_norm=pass_norm, init=init, backprop_passes=backprop_passes)
+        opts.update(pass_norm=pass_norm, init=init, backprop_passes=backprop_passes, feedback_noise=feedback_noise)
         layers = functools.partial(LoopLayers, groups=groups, **opts)
         super().__init__(in_dim, out_dim, num_layers=sum(n for n, _ in groups), sequential=layers, **kwargs)
         self.final_layer_norm = make_norm(norm, self.out_dim) if norm else None
@@ -80,6 +82,7 @@ class LoopLayers(rf.Module):
         pass_norm=False,
         init=None,
         backprop_passes=None,
+        feedback_noise=None,
     ):
         super().__init__()
         layers = list(layers)
@@ -95,6 +98,9 @@ class LoopLayers(rf.Module):
                         if isinstance(m, rf.LayerNorm):
                             setattr(layer, name, PassLayerNorm(m, passes=k))
         self.every_pass = feedback == "every_pass"
+        # "mask" or "sample", see noisy_probs. In recog only with the config option looped_feedback_noise
+        assert feedback_noise in (None, "mask", "sample") and (not feedback_noise or self.every_pass)
+        self.feedback_noise = feedback_noise
         inner = None if self.every_pass else feedback
         opts = dict(injection=injection, feedback=inner, clock=clock, film=film, pass_embedding=pass_embedding)
         self.init = opts["init"] = init
@@ -127,7 +133,7 @@ class LoopLayers(rf.Module):
 
     def one_pass(self, x, start, g, group, p, i, *, opts, collected_outputs):
         passes = self.passes[g]
-        f = self.feedback(x) if self.every_pass and i > 0 else None
+        f = self.pass_feedback(x, sum(self.passes[:g]) + p - 1) if self.every_pass and i > 0 else None
         if self.init and passes > 1 and p == 0:
             x = self.inputs[f"group{g}"].initial(x)
         if f is not None:
@@ -142,6 +148,42 @@ class LoopLayers(rf.Module):
                 collected_outputs[str(i)] = x
             i += 1
         return x, i
+
+    def pass_feedback(self, x, k):
+        # feedback k = 0, ..., n - 1, the noise level falls linearly from 1 to 0
+        n = sum(self.passes) - 1
+        noise = self.feedback_noise if self.feedback_noise and use_feedback_noise() else None
+        if not noise:
+            return self.feedback(x)
+        return self.feedback(x, lambda probs: noisy_probs(probs, 1.0 - k / max(n - 1, 1), kind=noise))
+
+
+def use_feedback_noise():
+    if rf.get_run_ctx().train_flag:
+        return True
+    return get_global_config(return_empty_if_none=True).bool("looped_feedback_noise", False)
+
+
+def noisy_probs(probs, level, *, kind):
+    """
+    :param probs: {..., labels}
+    :param level: each frame is noisy with this probability
+    :param kind: noisy frames are all zero ("mask") or the one-hot of a label sampled from probs ("sample")
+    """
+    if level <= 0:
+        return probs
+    dim = probs.feature_dim
+    opts = dict(dtype="float32", device=probs.device, like=probs)
+    noisy = rf.random_uniform([d for d in probs.dims if d != dim], **opts) < level
+    if kind == "mask":
+        return rf.where(noisy, 0.0, probs)
+    gumbel = -rf.log(-rf.log(rf.random_uniform(probs.dims, minval=1e-20, **opts)))
+    return rf.where(noisy, one_hot_argmax(rf.safe_log(rf.cast(probs, "float32")) + gumbel, dim, probs.dtype), probs)
+
+
+def one_hot_argmax(scores, dim, dtype):
+    labels = rf.range_over_dim(dim, device=scores.device)
+    return rf.cast(rf.compare_bc(rf.reduce_argmax(scores, axis=dim), "==", labels), dtype)
 
 
 class PassLayerNorm(rf.Module):
