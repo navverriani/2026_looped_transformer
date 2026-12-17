@@ -142,12 +142,10 @@ class LoopedLayers(rf.Module):
         self.num_loops_backprop = num_loops_backprop
         out_dim: Dim = layers[0].out_dim
 
-        # LARM: learn_alpha_beta, with their default initial value.
         self.input_injection_scale = rf.Parameter([], initial=0.5) if input_injection else None
         assert posterior_feedback in (None, "larm", "self_cond")
         self.posterior_feedback = posterior_feedback
         self.feedback_scale = rf.Parameter([], initial=0.5) if posterior_feedback == "larm" else None
-        # Loop output -> same dims. Set by attach_posterior_feedback. No module, to not have its parameters twice.
         self.feedback: Optional[Callable[[Tensor], Tensor]] = None
 
         self.clock_dim = None
@@ -204,9 +202,8 @@ class LoopedLayers(rf.Module):
 
         def _loop(x_: Tensor, loop_idx_: int) -> Tensor:
             if loop_idx_ == 0:
-                x_in = _depth_cond(x_, 0)  # LARM: init_with_clock_depth
+                x_in = _depth_cond(x_, 0)
             else:
-                # Input of this loop from the output of the previous loop. LARM: z_agg.
                 x_in = x_
                 if self.input_injection_scale is not None:
                     x_in = x_in + self.input_injection_scale * x0
@@ -284,7 +281,6 @@ class DepthFiLM(rf.Module):
 
     def __call__(self, x: Tensor, *, depth: float) -> Tensor:
         """forward"""
-        # Not x.dtype: with mixed precision that is bfloat16, which convert_to_tensor (via NumPy) cannot create.
         depth_ = rf.convert_to_tensor(
             [depth], dims=[self.depth_dim], dtype=rf.get_default_float_dtype(), device=x.device
         )

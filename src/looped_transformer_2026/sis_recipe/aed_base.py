@@ -41,7 +41,6 @@ from sisyphus import tk
 
 from ..rope_attention import PartialRotaryPosSelfAttention
 
-# Muon as in base-ls-muon (exp2026_05_28_tts_encoder_rz.py).
 muon_config_updates = {"optimizer.class": rf.build_dict(Muon)["class"]}
 muon_config_deletes = ["optimizer.epsilon"]
 muon_lr_opts = dict(base_lr=1.0, peak_lr=5e-3)
@@ -50,12 +49,8 @@ muon_lr_opts = dict(base_lr=1.0, peak_lr=5e-3)
 def py():
     prefix = get_setup_prefix_for_module(__name__)
 
-    # Albert's baselines, as they are. Same job hashes as in exp2026_05_28_tts_encoder_rz.py.
-    # Results there: joint AED+CTC first-pass, {"dev-clean", "dev-other", "test-clean", "test-other"}.
-    # {"dev-clean": 1.87, "dev-other": 4.06, "test-clean": 2.06, "test-other": 4.38}
     exp = train_ls_base("base-ls", prefix=prefix)
     ctc_recog(exp, name="base-ls", prefix=prefix)
-    # {"dev-clean": 1.91, "dev-other": 4.28, "test-clean": 2.09, "test-other": 4.46}
     exp = train_ls_base(
         "base-ls-muon",
         prefix=prefix,
@@ -65,20 +60,16 @@ def py():
     )
     ctc_recog(exp, name="base-ls-muon", prefix=prefix)
 
-    # base-ls-muon with packed tensors and CUDA graphs. The config is from
-    # asr-base-mgpu-logmel-muon-lr5e3-wdbl-nep38-packed-graphc (exp2026_05_28_tts_encoder_fzj.py),
-    # without the multi-GPU part.
     exp = train_ls_base(
         "base-ls-muon-packed-graphc",
         prefix=prefix,
         **muon_lr_opts,
-        behavior_version=29,  # packed tensors need >= 29
+        behavior_version=29,
         config_updates_extra={
             **muon_config_updates,
             "packed_tensors": True,
             "batch_size": None,
             "packed_batch_size": {"data": 100_000 * configs._batch_size_factor, "classes": 5_000},
-            # laplace sorting exists to reduce padding, which packing already removes
             "batching": "random",
             "torch_cuda_graph": {
                 "batch_size_bound": 500,
@@ -91,8 +82,6 @@ def py():
     )
     ctc_recog(exp, name="base-ls-muon-packed-graphc", prefix=prefix)
 
-    # base-ls-muon with the other changes from Albert's list:
-    # WD 0.0063, partial RoPE instead of rel-pos self-attention, no dropout.
     train_aed(
         "base-muon-wd63e_4-prope-drop0",
         prefix=prefix,
@@ -248,7 +237,7 @@ def enc_build_dict(
             out_dims=[32, 64, 64],
             filter_sizes=[(3, 3), (3, 3), (3, 3)],
             pool_sizes=[(1, 2)],
-            strides=[(1, 1), (3, 1), (2, 1)],  # downsampling 6
+            strides=[(1, 1), (3, 1), (2, 1)],
         ),
         out_dim=1024,
         encoder_layer=rf.build_dict(

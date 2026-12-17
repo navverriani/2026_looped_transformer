@@ -1,26 +1,20 @@
-% the three encoder layouts over the block applications, with the positions of the CTC losses
 \begin{tikzpicture}[x=0.415cm, y=1cm, font=\footnotesize, text=ink]
-  % #1 from, #2 to (block applications), #3 y, #4 fill, #5 text
   \newcommand{\seg}[5]{%
     \path[seg=#4] (#1,#3) rectangle (#2,#3+0.72);
     \node[align=center, font=\scriptsize] at ({(#1+#2)/2},#3+0.36) {#5};}
-  % #1 position, #2 y, #3 style
   \newcommand{\tap}[3]{%
     \draw[inktwo, line width=0.5pt] (#1,#2) -- (#1,#2-0.17);
     \path[#3] (#1,#2-0.27) circle[radius=2.1pt];
     \node[font=\scriptsize, text=inktwo] at (#1,#2-0.55) {#1};}
-  % #1 y, #2 end of the encoder
   \newcommand{\frontdec}[2]{%
     \node[box, font=\scriptsize, minimum height=0.72cm] (f) at (-2.3,#1+0.36) {Conv.\\frontend};
     \draw[flow] (f) -- (-0.1,#1+0.36);
     \node[box, font=\scriptsize, minimum height=0.72cm] (d) at (#2+2.6,#1+0.36) {Decoder};
     \draw[flow] (#2+0.1,#1+0.36) -- (d);}
 
-  % Draw the same three conditioning mechanisms in both layouts.
   \newcommand{\feedbackarrow}[2]{%
     \draw[flow,draw=fbgreen,line width=0.9pt,rounded corners=2pt]
       (#1+0.3,#2-0.27) -- (#1+1.1,#2-0.27) -- (#1+1.1,#2-0.02);}
-  % loop input, block count per pass, bottom of row, embedding superscript
   \newcommand{\loopgroup}[4]{%
     \draw[flow,draw=injyellow,line width=0.9pt,rounded corners=2pt]
       (#1-0.2,#3+0.72) -- (#1-0.2,#3+1.05)
@@ -67,7 +61,6 @@
   \loopgroup{16}{4}{-5.0}{^{(2)}}
   \feedbackarrow{28}{-5.0}
 
-  % legend
   \path[tapon] (22.4,0.78) circle[radius=2.1pt];
   \node[anchor=west, text=inktwo] at (22.9,0.78) {CTC loss in the base configuration};
   \path[tapopt] (22.4,0.36) circle[radius=2.1pt];

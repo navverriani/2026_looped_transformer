@@ -8,7 +8,6 @@
 \usetikzlibrary{arrows.meta,calc}
 \input{figures/style}
 
-% numbers of the text from the table data (scripts/values.py): \val{<model>}{<column>}
 \input{values}
 \newcommand{\base}[1]{\val{Conformer (baseline)}{#1}}
 \newcommand{\rel}[1]{\val{Conformer, relative pos.}{#1}}
@@ -42,7 +41,6 @@
 \setbeamerfont{frametitle}{series=\bfseries, size=\large}
 \setlength{\tabcolsep}{4pt}
 
-% a table of tables/ without its float and caption, scaled to the given width
 \newenvironment{table*}[1][]{}{}
 \newcommand{\slidetable}[2][\textwidth]{{%
   \renewenvironment{table}[1][]{}{}%

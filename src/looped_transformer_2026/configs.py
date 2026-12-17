@@ -22,7 +22,6 @@ from returnn.frontend.encoder.transformer import TransformerEncoderLayer
 from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder
 from looped_transformer_2026.rope_attention import PartialRotaryPosSelfAttention
 
-# the AED model without the encoder: Transformer++ decoder with 6 layers, no dropout
 model_aed_dec6 = {
     "behavior_version": 29,
     "__serialization_version": 2,
@@ -38,7 +37,6 @@ model_aed_dec6 = {
     ),
     "feature_batch_norm": True,
 }
-# conv frontend of both encoders: 3 conv layers on the 80-dim log mel, 6x downsampling to 60 ms frames
 frontend_ds6 = rf.build_dict(
     ConformerConvSubsample,
     out_dims=[32, 64, 64],
@@ -46,7 +44,6 @@ frontend_ds6 = rf.build_dict(
     pool_sizes=[(1, 2)],
     strides=[(1, 1), (3, 1), (2, 1)],
 )
-# the baseline Conformer, 16 blocks, with RoPE on half of each head instead of rel-pos attention, no dropout
 enc_conformer_l16 = rf.build_dict(
     ConformerEncoder,
     input_layer=frontend_ds6,
@@ -62,13 +59,11 @@ enc_conformer_l16 = rf.build_dict(
         num_heads=8,
     ),
 )
-# the baseline Conformer's 16 blocks as loop encoder, the middle 8 looped 3 times: 4 + 8 x 3 + 4 = 32 applications
 enc_loop_conformer = {
     **{k: v for k, v in enc_conformer_l16.items() if k != "num_layers"},
     "class": rf.build_dict(LoopEncoder)["class"],
     "groups": [(4, 1), (8, 3), (4, 1)],
 }
-# Transformer++, 16 blocks, as in the DLM encoder and the LMs: RoPE, pre-RMSNorm, SwiGLU, no biases, no dropout
 enc_trafopp_l16 = rf.build_dict(
     FinalNormEncoder,
     input_layer=frontend_ds6,
@@ -86,7 +81,6 @@ enc_trafopp_l16 = rf.build_dict(
         num_heads=8,
     ),
 )
-# Albert's packed CUDA-graph AED+CTC training (exp2026_05_28_tts_encoder_fzj) on one GPU, with Muon
 config_aed_packed_muon = dict_update_deep(
     config_96gb_bf16_accgrad1,
     {
@@ -103,7 +97,6 @@ config_aed_packed_muon = dict_update_deep(
         "packed_tensors": True,
         "batch_size": None,
         "packed_batch_size": {"data": 16_640 * 6 * _batch_size_factor, "classes": 4_352},
-        # simulated on the train lengths, random order and speed perturbation: 90 seqs per batch, at most 102
         "max_seqs": 128,
         "torch_cuda_graph": {
             "batch_size_bound": 128,
@@ -114,13 +107,11 @@ config_aed_packed_muon = dict_update_deep(
     },
     ["optimizer.epsilon"],
 )
-# the same on Loquacious, batching as in Robin's packed Loquacious AED: keys audio/text, no label cap, no speed pert.
 _loquacious_packed = {"audio": 16_640 * 6 * _batch_size_factor, "text": 3_946}
 config_aed_packed_muon_loquacious = {
     **dict_update_deep(config_aed_packed_muon, None, ["__train_audio_preprocess", "speed_pert_discrete_values"]),
     "max_seq_length_default_target": None,
     "packed_batch_size": _loquacious_packed,
-    # text budget and seq bound scale with the audio budget, from his 4000 and 200 at 16.19M samples
     "max_seqs": 197,
     "torch_cuda_graph": {
         "batch_size_bound": 197,

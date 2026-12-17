@@ -35,7 +35,7 @@ def _train_steps(model: rf.Module, train_def, *, num_steps: int):
             p.raw_tensor.grad = None
         total.backward()
         assert torch.isfinite(total)
-        if layers.num_loops_train_mean is None:  # else there might be only one loop
+        if layers.num_loops_train_mean is None:
             assert model.feedback_proj.weight.raw_tensor.grad.abs().sum() > 0
             assert layers.input_injection_scale.raw_tensor.grad.abs() > 0
             if layers.posterior_feedback == "larm":
@@ -46,23 +46,19 @@ def _train_steps(model: rf.Module, train_def, *, num_steps: int):
 def _check_feedback_proj(model: rf.Module, ctc_output_layer: rf.Linear):
     num_params = sum(p.num_elements() for p in model.parameters())
     num_params_named = sum(p.num_elements() for _, p in model.named_parameters())
-    assert num_params == num_params_named  # the feedback does not register anything twice
+    assert num_params == num_params_named
     if model.encoder.layers.posterior_feedback == "larm":
-        # The feedback projection starts as the transposed CTC output layer.
         assert model.feedback_proj.bias is None
         assert torch.equal(model.feedback_proj.weight.raw_tensor, ctc_output_layer.weight.raw_tensor.T)
     else:
         assert model.feedback_proj.bias is not None
 
 
-# 2 shared layers, 3 loops, no coda: 6 unrolled layers, loop ends are 2, 4, 6.
 @pytest.mark.parametrize(
     "posterior_feedback,loop_opts,aux_loss_layers",
     [
-        # The last one is the final output. The model uses its CTC output layer for the recog and the feedback.
         ("larm", {"depth_film": True}, [2, 4, 6]),
         ("self_cond", {}, [2, 4, 6]),
-        # Random number of loops: only the first loop end and the final output always exist.
         ("larm", {"num_loops_train_mean": 1.5, "num_loops_backprop": 2}, [2, 6]),
     ],
 )
@@ -94,7 +90,6 @@ def test_looped_aed_model_training(posterior_feedback, loop_opts, aux_loss_layer
         losses_seen = _train_steps(model, aed_training, num_steps=3)
         assert losses_seen == {tuple(sorted(["ce", "fer"] + [f"ctc_{i}" for i in aux_loss_layers]))}
 
-    # The baseline CTC recog works with any number of loops: the final output keeps its key.
     time_dim = seq_lens_dim("time", [16000, 12000])
     audio = rf.random_normal([batch_dim, time_dim])
     log_probs = {}

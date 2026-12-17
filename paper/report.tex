@@ -1,7 +1,6 @@
 \documentclass[10pt,conference,compsocconf]{IEEEtran}
 \usepackage{amsmath,amssymb,graphicx}
 \usepackage{booktabs}
-% auto-generated result tables (tables/*.tex, see README)
 \usepackage{multirow,makecell,array,adjustbox}
 \usepackage{xcolor}
 \usepackage{pifont}
@@ -9,12 +8,10 @@
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,calc}
 \usepackage[hidelinks]{hyperref}
-\usepackage{cleveref}  % after hyperref
+\usepackage{cleveref}
 \input{figures/style}
 
-% numbers of the text from the table data (scripts/values.py): \val{<model>}{<column>}
 \input{values}
-% numbers of the Kuma runs from the notes in git (scripts/notes_tables.py): \nval{<table>}{<row>}{<column>}
 \input{notes-values}
 \newcommand{\base}[1]{\val{Conformer (baseline)}{#1}}
 \newcommand{\rel}[1]{\val{Conformer, relative pos.}{#1}}
@@ -38,7 +35,6 @@
 \newcommand{\tppw}[1]{\val{Transformer++, dim. 1408}{#1}}
 \newcommand{\var}[2]{\val{variant #1}{#2}}
 \newcommand{\loq}[2]{\val{loq #1}{#2}}
-% checked by hand after a sync: the range of the gain of AED rescoring over greedy CTC on test-other
 \newcommand{\rescgain}{about 0.4 to 1.1}
 
 \newcommand{\cmark}{\ding{51}}%

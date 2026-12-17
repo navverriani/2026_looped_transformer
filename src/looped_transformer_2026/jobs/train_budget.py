@@ -6,9 +6,7 @@ from looped_transformer_2026.jobs.epoch_time import one_thread
 
 
 class TrainBudgetJob(ReturnnTrainingJob):
-    # RETURNN training with as many epochs as fit into the hours, from the measured minutes of one epoch
     def __init__(self, returnn_config, *, lr, minutes, hours, rqmt, num_processes=None, log_verbosity=5):
-        # lr(n_ep) gives the LR schedule settings for n_ep epochs, the ones in returnn_config get replaced
         super().__init__(
             returnn_config,
             log_verbosity=log_verbosity,

@@ -11,9 +11,7 @@ import matplotlib.pyplot as plt
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
-# one hue, light to dark: CTC, AED rescoring, joint AED+CTC
 BLUES = ["#84b9f3", "#338ced", "#0f4a96"]
-# fixed colors of the loop encoders as in the diagrams (two loops orange, self-conditioning green), a marker each
 SERIES = {
     "Loop": ("#257de0", "o"),
     "Two loops": ("#f47230", "P"),
@@ -49,12 +47,10 @@ def load(name):
 
 
 def num(v):
-    # a pending cell (the dot of the preview) or an empty one is no number
     return v if isinstance(v, (int, float)) else None
 
 
 def group(name):
-    # no loop, one loop, two loops
     no_loop = name.startswith(("Conformer", "Transformer++", "No loop")) or name.endswith("no loop")
     return 0 if no_loop else 2 if "wo loops" in name else 1
 
@@ -118,7 +114,6 @@ def ctc_depth(rows):
     ax.set_xticks([4, 10, 12, 16, 20, 28, 32])
     ax.set_xticklabels(["4", "10", "12", "16", "20", "28", "32"])
     ax.set_xlim(1, 34)
-    # the controls' loss after 2 blocks is far above the rest, the caption gives it
     ax.set_ylim(top=0.8)
     ax.set_xlabel("Block applications before the CTC output")
     ax.set_ylabel("CTC loss, cross-validation")

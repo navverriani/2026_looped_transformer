@@ -37,15 +37,11 @@ def train(
     train_def=aed_training,
     prefix,
 ):
-    # lr(n_ep) gives the LR schedule settings for n_ep epochs, 100 here is a placeholder until the job knows them
     model_def = ModelDefWithCfg(model_def, model_config)
     config = dict_update_deep({**config, **lr(100)}, config_updates)
-    # __num_processes in the config: that many GPUs of one node, one process each, synced as torch_distributed says
     n = config.get("__num_processes")
-    # __wandb in the config: options of wandb.init, the training (not the pace run) then logs to Weights & Biases
     wandb = config.pop("__wandb", None)
     config, rqmt = returnn_config(task, model_def, train_def, config)
-    # the pace of this config: two real epochs, the second one is timed with its evaluation and checkpoint
     pace = EpochTimeJob(config, rqmt={**rqmt, "time": 3}, num_processes=n)
     pace.add_alias(f"{prefix}{name}/pace")
     tk.register_output(f"{prefix}{name}/minutes_per_epoch", pace.out_minutes)
@@ -63,25 +59,20 @@ def train(
 
 
 def returnn_config(task, model_def, train_def, config):
-    # the RETURNN config as Albert's aed.train_exp and train_v4.train build it
     need = ["max_seq_length_default_input", "max_seq_length_default_target", "__cpu_rqmt", "__mem_rqmt", "__gpu_mem"]
     assert not [k for k in need if k not in config], f"config needs {[k for k in need if k not in config]}"
     config = config.copy()
-    # __post_config in the config: extra post_config entries (not hashed), e.g. the file cache on JUPITER
     extra_post = config.pop("__post_config", {})
     data = copy.copy(task.train_dataset)
     if "__train_audio_preprocess" in config:
         data.train_audio_preprocess = config.pop("__train_audio_preprocess")
     config.pop("__num_epochs", None)
-    # cpu and mem are per process, as in ReturnnTrainingJob
     n = config.pop("__num_processes", None) or 1
     cpu = config.pop("__cpu_rqmt")
     rqmt = {"gpu": n, "cpu": n * cpu, "mem": n * config.pop("__mem_rqmt"), "time": 80}
     rqmt["gpu_mem"] = config.pop("__gpu_mem")
-    # as in train_v4: MultiProcDataset around the data, except for the dataset types which load in parallel themselves
     train, dev = data.get_train_dataset(), data.get_eval_datasets()
     if train["class"] not in {"LmDataset", "DistributeFilesDataset", "MultiProcDataset", "HuggingFaceDataset"}:
-        # data workers from the CPUs of one process (2 left for training and loader), so the data never limits the GPU
         opts = dict(num_workers=min(12, cpu - 2), buffer_size=20)
         train, dev = multi_proc_dataset_opts(train, **opts), multi_proc_eval_datasets_opts(dev, **opts)
     base = dict(
@@ -102,7 +93,6 @@ def returnn_config(task, model_def, train_def, config):
         data.get_default_target(): config.pop("max_seq_length_default_target"),
         data.get_default_input(): config.pop("max_seq_length_default_input"),
     }
-    # None: no limit on that stream
     config["max_seq_length"] = {k: v for k, v in limits.items() if v is not None}
     post = dict(
         log_batch_size=True,
@@ -112,11 +102,9 @@ def returnn_config(task, model_def, train_def, config):
         use_train_proc_manager=True,
         stop_for_resubmission_when_low_time_left=True,
     )
-    # only the last 3 checkpoints stay, instead of the last 5 plus the 4 best per score of the shared post_config
     cleanup = {"keep": [], "keep_best_n": 0, "keep_last_n": 3}
     post = dict_update_deep(post, {**post_config, "log_grad_norm": True, "cleanup_old_models": cleanup, **extra_post})
     post.update({k: v for k, v in SharedPostConfig.items() if k not in config and k not in post})
-    # a key the experiment sets in its config (e.g. torch_dataloader_opts) wins over the base post_config
     post = {k: v for k, v in post.items() if k not in config}
     res = ReturnnConfigWithNewSerialization(config, post_config=post)
     maybe_add_global_startup_callback_to_post_config(res.config, res.post_config)
@@ -124,7 +112,6 @@ def returnn_config(task, model_def, train_def, config):
 
 
 def recog(name, model, *, task, ctc_layer=None, extra_config=None, prefix):
-    # greedy CTC and joint AED+CTC recognition, with the CTC head of the last encoder layer unless ctc_layer is given
     ctc_layer = ctc_layer or model.definition.config["enc_build_dict"]["num_layers"]
     greedy = recog_model(task, model, model_recog_ctc_greedy, config={"aux_loss_layers": [ctc_layer]})
     tk.register_output(f"{prefix}{name}/ctc-greedy-res.txt", greedy.output)

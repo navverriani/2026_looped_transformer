@@ -47,7 +47,7 @@ def test_same_as_larm_loop():
             return torch.tanh(self.block(z))
 
     arm = Arm()
-    larm = larm_models.LARM(  # the flags of scripts/main_exp/run_libri_960h_d384_full.sh
+    larm = larm_models.LARM(
         arm,
         K=num_loops,
         alpha=0.5,
@@ -59,7 +59,7 @@ def test_same_as_larm_loop():
         depth_mode="film",
         init_with_clock_depth=True,
     )
-    with torch.no_grad():  # away from the initial values
+    with torch.no_grad():
         for param in [larm.alpha, larm.beta, larm.rep_feedback_weight, *larm.depth_film.parameters()]:
             param.add_(torch.randn_like(param) * 0.3)
     larm.eval()
@@ -99,7 +99,7 @@ def test_same_as_larm_loop():
         layers.depth_film.linear2.bias.raw_tensor.copy_(film2.bias)
 
     x = torch.randn(batch_dim.dimension, time_dim.dimension, feat_dim.dimension)
-    for num_loops_ in [num_loops, 3, 8]:  # also other numbers of loops than in training
+    for num_loops_ in [num_loops, 3, 8]:
         with torch.no_grad(), global_config_ctx(Config({"looped_num_loops": num_loops_})):
             _, larm_logits, *_ = larm.loop(x, K=num_loops_)
             rf.init_train_step_run_ctx(train_flag=False)

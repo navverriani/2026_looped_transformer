@@ -33,14 +33,12 @@ from sisyphus import tk
 
 
 def py():
-    # the baseline CTC (16 layers, 1024 dim, 100k batch) and its label prior; the TTS twin is Albert's recipe
     prefix = get_setup_prefix_for_module(__name__)
     task = get_librispeech_task_raw_v2(vocab="spm10k")
     prior = get_ctc_prior_probs(sis_get_model(vocab="spm10k"), task.train_dataset.copy_train_as_static())
     tk.register_output(f"{prefix}/ctc/baseline/L16-D1024-spm10k-auxAED-b100k/prior", prior)
 
     for num_layers, num_dims, batch_size in [(16, 1024, 100_000)]:
-        # keeps aux_loss_layers=[4, 8]; the 19.5s audio cap drops the same 71 train seqs as the old target=75 cap
         ctc_train_exp(
             f"L{num_layers}-D{num_dims}-spm10k-auxAED-b{batch_size // 1000}k",
             config_96gb_bf16_accgrad1,
@@ -52,7 +50,7 @@ def py():
                         out_dims=[32, 64, 64],
                         filter_sizes=[(3, 3), (3, 3), (3, 3)],
                         pool_sizes=[(1, 2)],
-                        strides=[(1, 1), (3, 1), (2, 1)],  # downsampling 6
+                        strides=[(1, 1), (3, 1), (2, 1)],
                     ),
                     num_layers=num_layers,
                     out_dim=num_dims,
@@ -71,7 +69,7 @@ def py():
                 "optimizer.weight_decay": 1e-2,
                 "__train_audio_preprocess": speed_pert_librosa_config,
                 "speed_pert_discrete_values": [0.7, 0.8, 0.9, 1.0, 1.1],
-                "aux_attention_decoder": rf.build_dict(TransformerDecoder, num_layers=6),  # training only
+                "aux_attention_decoder": rf.build_dict(TransformerDecoder, num_layers=6),
                 "max_seq_length_default_target": None,
                 "max_seq_length_default_input": 19.5 * _raw_sample_rate,
             },
@@ -147,12 +145,9 @@ def sis_get_model(
         else:
             model = model.get_epoch(epoch)
 
-    # No checkpoint-exists assert: the CTC model may still be in training, not always imported.
     _model_cache_by_name[cache_name] = model
 
     prefix = get_setup_prefix_for_module(__name__)
-    # Note: Register the model checkpoint, such that any potential cleanup script
-    # will not accidentally remove the model.
     if epoch is None:
         tk.register_output(f"{prefix}/ctc/baseline/{name}/checkpoint.pt", model.checkpoint.path)
     else:

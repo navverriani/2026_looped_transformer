@@ -22,7 +22,6 @@ from looped_transformer_2026.train import train, recog
 
 def py():
     prefix = get_setup_prefix_for_module(__name__)
-    # random order instead of laplace (the dataset sets seq_ordering itself, the config batching cannot)
     task = get_librispeech_task_raw_v2(
         vocab="spm10k",
         train_vocab_opts={"other_opts": {"class": "SamplingBytePairEncoding", "breadth_prob": 0.01}},
@@ -31,7 +30,6 @@ def py():
         extra_args={"seq_ordering": "random"},
     )
     lr = functools.partial(_get_cfg_lrlin_oclr_by_bs_nep_v4, peak_lr=5e-3)
-    # Kuma: 4 L40S of 48 GB, half the batch per GPU twice per update = the effective batch of the JUPITER runs
     config = dict_update_deep(
         config_aed_packed_muon,
         {
@@ -48,13 +46,11 @@ def py():
     )
     config["__wandb"] = {"project": "looped-transformer", "mode": "offline", "dir": os.getcwd()}
 
-    # 1: the baseline Conformer, Albert's CTC losses at 4, 10, 16 with their own heads
     name = "conformer-L16-D1024-spm10k-aedctc-l40s4-20h"
     model_config = {**model_aed_dec6, "enc_build_dict": enc_conformer_l16}
     model = train(name, model_config, config, lr=lr, task=task, hours=20, prefix=f"{prefix}/aed/")
     recog(name, model, task=task, ctc_layer=16, prefix=f"{prefix}/aed/")
 
-    # 2-7: the same 16 blocks with 32 applications, 20 h each, one CTC head for all CTC losses
     groups = enc_loop_conformer["groups"]
     at_loops = {"aux_loss_layers": loop_ctc_layers(groups, every_pass=False)}
     at_passes = {"aux_loss_layers": loop_ctc_layers(groups)}
@@ -62,17 +58,11 @@ def py():
     inj = {**selfcond, "injection": True}
     two_loops = [(4, 1), (4, 3), (4, 3), (4, 1)]
     for name, enc, ctc, model_def in [
-        # 2: the loop, CTC after the prelude, the loop and the coda: 4, 28, 32
         ("loopconformer-4-8x3-4", enc_loop_conformer, at_loops, None),
-        # 3: CTC after every pass as well: 4, 12, 20, 28, 32
         ("loopconformer-4-8x3-4-ctcpass", enc_loop_conformer, at_passes, None),
-        # 4: these predictions fed back (self-conditioned CTC)
         ("loopconformer-4-8x3-4-selfcond", selfcond, at_passes, loop_aed_model_def),
-        # 5: and the prelude output before passes 2 and 3
         ("loopconformer-4-8x3-4-selfcond-inj", inj, at_passes, loop_aed_model_def),
-        # 6: and a learned vector per pass
         ("loopconformer-4-8x3-4-selfcond-inj-pass", {**inj, "pass_embedding": True}, at_passes, loop_aed_model_def),
-        # 7: the middle as two loops of 4 blocks, CTC after the prelude, each loop and the coda: 4, 16, 28, 32
         (
             "loopconformer-4-4x3-4x3-4",
             {**enc_loop_conformer, "groups": two_loops},

@@ -11,7 +11,7 @@ import returnn.frontend as rf
 from looped_transformer_2026.rope_attention import PartialRotaryPosSelfAttention
 
 rf.select_backend_torch()
-torch._dynamo.config.suppress_errors = True  # RoPE kernel: fall back to eager without a C++ compiler
+torch._dynamo.config.suppress_errors = True
 
 
 def test_partial_rope():
@@ -21,7 +21,6 @@ def test_partial_rope():
     perm = torch.randperm(7)
     x_perm = Tensor("x_perm", x.dims, dtype=x.dtype, raw_tensor=x.raw_tensor[perm])
     opts = dict(in_dim=in_dim, proj_dim=None, key_dim_total=in_dim, value_dim_total=in_dim, num_heads=2)
-    # Without positions, self-attention is permutation equivariant. With RoPE on some dims, it is not.
     for cls, cls_opts, equivariant in [
         (rf.SelfAttention, {}, True),
         (PartialRotaryPosSelfAttention, {}, False),

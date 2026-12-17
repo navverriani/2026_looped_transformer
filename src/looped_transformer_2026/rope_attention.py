@@ -35,7 +35,6 @@ class PartialRotaryPosSelfAttention(rf.SelfAttention):
     def __call__(self, source: Tensor, *, axis: Dim) -> Tensor:
         """forward"""
         q, k, v = self.forward_qkv(source)
-        # Same base as in rf.RotaryPosSelfAttention.
         pos_enc = rf.sinusoidal_positional_encoding(
             spatial_dim=axis, feat_dim=self.rope_dim, base=10_000 ** (1 - 2 / self.rope_dim.dimension)
         )

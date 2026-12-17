@@ -79,14 +79,11 @@ def experiments(
     """
     opts = dict(config=config, hours=hours, task=task, lr=lr, prefix=prefix)
 
-    # 2 blocks + 4 blocks x 3 passes + 2 blocks = 16 block applications, 8 blocks.
     groups = [(2, 1), (4, 3), (2, 1)]
-    aux = pass_end_layers(groups)  # [6, 10, 14, 16]
+    aux = pass_end_layers(groups)
     name = f"loop-P2-S4x3-C2-D1024-spm10k-aedctc-{tag}"
     train_loop(name, loop_enc_build_dict(groups), aux_loss_layers=aux, **opts)
     train_loop(f"{name}-inj", loop_enc_build_dict(groups, injection=True), aux_loss_layers=aux, **opts)
-    # Self-conditioned CTC as in ESPnet (https://arxiv.org/abs/2104.02724):
-    # CTC posterior feedback into the next pass, with the CTC loss after every pass on the same output layer.
     train_loop(
         f"{name}-selfcond",
         loop_enc_build_dict(groups, feedback="self_cond"),
@@ -94,9 +91,6 @@ def experiments(
         feedback=True,
         **opts,
     )
-    # As LARM (https://arxiv.org/abs/2606.04678) between the passes: input injection, CTC posterior feedback
-    # (with learned scale, shifted by one frame), depth FiLM.
-    # The CTC loss is after every pass, so the clock embedding of LARM would be constant, and is not used.
     train_loop(
         f"{name}-larm",
         loop_enc_build_dict(groups, injection=True, feedback="larm", film=True),
@@ -104,11 +98,6 @@ def experiments(
         feedback=True,
         **opts,
     )
-    # Random number of loops in training, sampled as in Geiping et al. (https://arxiv.org/abs/2502.05171),
-    # to be able to vary it in recog. 3 loops on average, as before. Gradients through the last 3 loops.
-    # LoopEncoder does not have this, so this one is on LoopedConformerEncoder (the same model otherwise).
-    # Only the first loop and the last layer always exist, so only those have a CTC loss.
-    # Without the CUDA graph: one captured graph has a fixed number of loops.
     train_loop(
         f"{name}-larm-rndLoops",
         rf.build_dict(
@@ -131,7 +120,6 @@ def experiments(
     )
 
 
-# The baseline Conformer (configs.py) without what the looped encoders set themselves.
 _enc_conformer_opts = {k: v for k, v in enc_conformer_l16.items() if k not in ("class", "num_layers")}
 
 
@@ -202,8 +190,6 @@ def train_loop(
         model_def=loop_aed_model_def if feedback else aed_model_def,
         prefix=f"{prefix}/aed/",
     )
-    # With shared CTC output layers, the model needs the same layers in recog to find the parameters.
-    # David's recog() does not pass a config, so the recog is called directly here.
     recog_config = {"aux_loss_layers": aux_loss_layers}
     aed_ctc_timesync_recog_recomb_auto_scale(
         prefix=f"{prefix}/aed/{name}/aed+ctc",
@@ -290,7 +276,6 @@ def train_ctc_model(
         "ctc_model_cls": f"{LoopedCtcModel.__module__}.{LoopedCtcModel.__qualname__}",
     }
     if looped.get("posterior_feedback"):
-        # The aux CTC losses train the same posteriors which are fed back.
         model_config["enc_aux_logits_share_weights"] = True
     model = ctc_train_exp(
         name,
@@ -304,7 +289,6 @@ def train_ctc_model(
             "optimizer.weight_decay": weight_decay,
             "__train_audio_preprocess": speed_pert_librosa_config,
             "speed_pert_discrete_values": [0.7, 0.8, 0.9, 1.0, 1.1],
-            # Training only. The decoder of train_ls_base, without dropout.
             "aux_attention_decoder": rf.build_dict(
                 TransformerDecoder,
                 num_layers=6,

@@ -14,7 +14,7 @@ from looped_transformer_2026.looped_encoder import LoopedConformerEncoder, Loope
 from looped_transformer_2026.rope_attention import PartialRotaryPosSelfAttention
 
 rf.select_backend_torch()
-torch._dynamo.config.suppress_errors = True  # RoPE kernel: fall back to eager without a C++ compiler
+torch._dynamo.config.suppress_errors = True
 batch_dim = Dim(2, name="batch")
 
 
@@ -58,7 +58,7 @@ def test_looped_encoder():
     opts.update(input_injection=True, clock_period=2, depth_film=True)
     enc = rf.build_from_dict(enc_build_dict(num_loops=3, **opts), in_dim)
     enc_more_loops = rf.build_from_dict(enc_build_dict(num_loops=6, **opts), in_dim)
-    assert _num_params(enc_more_loops) == _num_params(enc)  # loops add no params
+    assert _num_params(enc_more_loops) == _num_params(enc)
     assert len(enc.layers) == 1 + 2 * 3 + 1
 
     x, time_dim = _features(in_dim)
@@ -72,7 +72,6 @@ def test_looped_encoder():
         y_ = enc(x, in_spatial_dim=time_dim)[0]
         assert torch.allclose(y.raw_tensor, y_.raw_tensor, atol=1e-5)
 
-    # Other numbers of loops in recog via config. The final output keeps its key.
     with global_config_ctx(Config({"looped_num_loops": 5})):
         collected = {}
         y5, _ = enc(x, in_spatial_dim=time_dim, collected_outputs=collected)
@@ -99,7 +98,7 @@ def test_looped_encoder_train_random_num_loops():
             num_loops_no_grad, num_loops_with_grad = enc.layers.get_num_loops()
             assert num_loops_with_grad == min(2, num_loops_no_grad + num_loops_with_grad)
             num_loops.append(num_loops_no_grad + num_loops_with_grad)
-        assert min(num_loops) == 1 and 2.5 < sum(num_loops) / len(num_loops) < 3.5  # mean is 2 + 1
+        assert min(num_loops) == 1 and 2.5 < sum(num_loops) / len(num_loops) < 3.5
         enc(x, in_spatial_dim=time_dim)
         rf.init_train_step_run_ctx(train_flag=False)
         collected = {}
@@ -108,7 +107,6 @@ def test_looped_encoder_train_random_num_loops():
 
 
 def test_looped_encoder_backprop_last_loops():
-    # Without input injection, the prelude only gets gradients through the first loop.
     in_dim = Dim(8, name="in")
     for num_loops_backprop, prelude_has_grad in [(None, True), (3, True), (2, False)]:
         enc = rf.build_from_dict(
@@ -129,7 +127,6 @@ def test_looped_encoder_backprop_last_loops():
 
 
 def test_posterior_feedback_self_cond():
-    # ESPnet self-conditioned CTC: x + conditioning_layer(ctc.softmax(x)), nothing else.
     feat_dim, time_dim = Dim(3, name="feat"), Dim(5, name="time")
 
     class Identity(rf.Module):
@@ -147,7 +144,7 @@ def test_posterior_feedback_self_cond():
     with global_config_ctx(Config()):
         rf.init_train_step_run_ctx(train_flag=False)
         y = layers(x, spatial_dim=time_dim)
-    assert torch.allclose(y.raw_tensor, x.raw_tensor * 9.0)  # (1 + 2) per further loop
+    assert torch.allclose(y.raw_tensor, x.raw_tensor * 9.0)
 
 
 def test_depth_film_initially_identity():
@@ -158,7 +155,6 @@ def test_depth_film_initially_identity():
 
 
 def test_depth_film_bfloat16():
-    # the input dtype with mixed precision training (torch_amp bfloat16)
     feat_dim = Dim(5, name="feat")
     x = rf.cast(rf.random_normal([batch_dim, feat_dim]), "bfloat16")
     y = DepthFiLM(feat_dim)(x, depth=0.5)
