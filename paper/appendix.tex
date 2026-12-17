@@ -15,36 +15,94 @@
 \section{Reproducibility}
 \label{app:repro}
 
-\textbf{Running the experiments.}
-The implementation lives under \path{src/looped_transformer_2026/}.
-The class \path{LoopEncoder} in \path{encoder.py} defines the block groups.
-Model and optimization settings are in \path{configs.py}, and \path{train.py} handles training and recognition.
-The jobs in \path{jobs/epoch_time.py} and \path{jobs/train_budget.py} estimate throughput and set the training duration.
+\subsection{Guide to the Experiments}
 
-Each configuration in \Cref{tab:main} corresponds to a call in \path{sis_recipe/looped_transformer_david.py}.
-After setting up the environment and datasets as described in the README, run \texttt{python ./sis manager} with the recipe path.
-Sisyphus schedules timing, training, recognition and scoring, then registers the result tables.
-Scripts in \path{paper/scripts/} generate tables, figures and the measured values used in the text.
-We compute differences between reported values by hand.
+To check a reported number, start with the saved scores. To train a model from scratch, use the corresponding Sisyphus recipe below. The two routes share the same scoring conventions.
 
-\textbf{Data preparation.}
-We train on the 960\,h LibriSpeech corpus~\cite{panayotov2015librispeech}, excluding training utterances longer than 19.5\,s or containing more than 75 labels.
-For the 25\,000\,h Loquacious training set~\cite{parcollet2025loquacious}, we impose no label limit.
-We extract 80 log-mel features every 10\,ms, apply batch normalization and use 10k SentencePiece units~\cite{kudo-richardson-2018-sentencepiece}.
-Both corpora use SpecAugment~\cite{Park2019SpecaugmentOL}.
-On LibriSpeech we also sample label segmentations and vary playback speed from 0.7 to 1.1 in increments of 0.1.
+\begin{center}
+\footnotesize
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}llr@{}}
+\toprule
+Experiment or record & Appendix & Page \\
+\midrule
+\hyperref[app:variants]{Two-loop ablations} & \ref{app:variants} & \pageref{app:variants}\\
+\hyperref[app:baselines]{Non-looped baselines} & \ref{app:baselines} & \pageref{app:baselines}\\
+\hyperref[app:decoding]{Decoding and validation losses} & \ref{app:decoding} & \pageref{app:decoding}\\
+\hyperref[app:loquacious]{Loquacious by source} & \ref{app:loquacious} & \pageref{app:loquacious}\\
+\hyperref[app:kuma]{Parameter and inference depth studies} & \ref{app:kuma} & \pageref{app:kuma}\\
+\hyperref[app:negative]{Implementation lessons} & \ref{app:negative} & \pageref{app:negative}\\
+\hyperref[app:ai]{AI use statement} & \ref{app:ai} & \pageref{app:ai}\\
+\hyperref[app:contrib]{Author contributions} & \ref{app:contrib} & \pageref{app:contrib}\\
+\bottomrule
+\end{tabular*}
+\end{center}
+
+\textbf{Rebuild the report without a GPU.}
+From the repository root, run \texttt{make -C paper report} with \texttt{latexmk} and IEEEtran installed. To regenerate \Cref{tab:main} first, run \path{python3 paper/scripts/main_table.py}. It joins the two corpora by model name in \path{paper/tables-data/}. The LibriSpeech full-RoPE row comes from \path{baselines.data.json}. The L40S results come from \path{experiment_notes/oleksandr.md}.
+
+\subsection{Training from Scratch}
+
+\textbf{Environment.}
+We used Python 3.12, PyTorch 2.12.1, CUDA 13 and NumPy 2.5.5. Follow the repository README to install \path{requirements.txt}, place RETURNN and Sisyphus under \path{tools/}, and clone \path{i6_core}, \path{i6_experiments} and \path{returnn_common} under \path{recipe/}. Link \path{src/looped_transformer_2026} into \path{recipe/} and configure the job engine and RETURNN path in \path{settings.py}. The commands below run from the setup root containing \path{sis}, \path{recipe/} and a writable \path{work/} directory.
+
+\textbf{Launch one study at a time.}
+The first command after the path assignment schedules all 50 H100 runs, including data preparation, timing, training and evaluation. The second launches the separate L40S study.
+\begin{small}
+\begin{verbatim}
+R=recipe/looped_transformer_2026/sis_recipe
+python ./sis manager \
+  $R/looped_transformer_david.py
+python ./sis manager \
+  $R/looped_transformer_oleksandr_kuma.py
+\end{verbatim}
+\end{small}
+
+\textbf{Trace a result.}
+The H100 recipe trains 25 configurations independently on each corpus. The 16 rows of \Cref{tab:main} are supplemented by a relative-position Conformer, three Transformer++ models and five two-loop variants. For the three-pass model with injection, find \path{loopconformer-4-4x3-4x3-4-selfcond-inj} in the job names. Its groups are $(4,1),(4,3),(4,3),(4,1)$, where each pair gives blocks and passes. The shared CTC head is evaluated after applications 4, 8, 12, 16, 20, 24, 28 and 32. The recipe registers table manifests under \path{output/tables-data-preview/}. Compare the final greedy test-other score with the \path{ctc_test_other} field of the corresponding row in \path{loops.data.json}.
+
+\subsection{Data and Model Settings}
+
+The dataset jobs prepare LibriSpeech~\cite{panayotov2015librispeech} and the large Loquacious split~\cite{parcollet2025loquacious}. We randomize training order, extract 80 log-mel features every 10\,ms and apply batch normalization. Both tasks use a 10k SentencePiece vocabulary~\cite{kudo-richardson-2018-sentencepiece}. We use SpecAugment~\cite{Park2019SpecaugmentOL} with step boundaries at 4k, 12k and 20k updates and a spatial mask factor of 50.
+
+\begin{center}
+\footnotesize
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrr@{}}
+\toprule
+Training setting & LibriSpeech & Loquacious\\
+\midrule
+Training audio & 960\,h & 25\,000\,h\\
+Audio per (sub-)epoch & 960\,h & 1000\,h\\
+Max.\ utterance length & 19.5\,s & 19.5\,s\\
+Max.\ labels per utterance & 75 & No cap\\
+Max.\ sequences per batch & 128 & 197\\
+Max.\ labels per batch & 4352 & 3946\\
+Speed factors & 0.7 to 1.1, step 0.1 & Off\\
+Label sampling (\texttt{breadth\_prob}) & 0.01 & Off\\
+\bottomrule
+\end{tabular*}
+\end{center}
+
 
 \textbf{Architecture.}
-Three convolutional layers with 32, 64 and 64 channels produce one frame every 60\,ms.
+Three $3\times3$ convolutions with 32, 64 and 64 channels and time strides 1, 3 and 2 produce one frame every 60\,ms. The first layer also pools over pairs of frequency bins.
 The 389M-parameter baseline encoder has 16 Conformer blocks~\cite{Gulati+Qin+:2020conformer} of width 1024, with eight attention heads, bias-free feed-forward layers, squared ReLU activations and no dropout.
-RoPE acts on 64 of the 128 dimensions per head.
+Rotary position embeddings (RoPE)~\cite{su2023roformerenhancedtransformerrotary} act on 64 of the 128 dimensions per head.
 The decoder has six Transformer layers of width 1024 with RMSNorm, gated feed-forward layers and RoPE.
 An auxiliary prediction head follows decoder layer three.
 Self-conditioning adds a linear projection from the 10k token probabilities to the encoder dimension, adding about 10M parameters.
 
-\textbf{Optimization.}
+We initialize the injection weight $\alpha$ to 0.5 and all pass embeddings to zero.
+
+\textbf{Baselines and ablations.}
+The reference Conformer uses CTC losses at blocks 4, 10 and 16.
+To match the number of predictions in the two-loop model, we train two non-looped controls with a shared CTC head after every second block.
+Only one of these controls feeds the predictions back into the encoder.
+We also test five two-loop variants (Appendix~\ref{app:variants}), alternative positional encodings and three Transformer++ encoders without convolution (Appendix~\ref{app:baselines}).
+
+\subsection{Optimization and Evaluation}
+We use the RETURNN training recipe of~\cite{Zeyer2026TextUtilPseudoSpeechEnc,zeyer2018:returnn}.
 We compile the model and use packed tensors, bfloat16 mixed precision and CUDA graphs~\cite{Zeyer2026TextUtilPseudoSpeechEnc}.
-A batch contains at most 16M audio samples (about 1000\,s), 4352 labels and 128 sequences.
+Both corpora use a packed audio budget of approximately 16M samples (1000\,s) per batch. The label and sequence limits above apply simultaneously.
 The average LibriSpeech batch contains about 90 sequences.
 We use Muon~\cite{jordan2024muon} with weight decay 0.0063.
 The learning rate increases linearly to $5\cdot10^{-3}$ during the first 45\,\% of training, decreases linearly for the next 45\,\% and decays further during the final 10\,\%.
@@ -52,6 +110,7 @@ We sum the label-smoothed decoder cross-entropy, auxiliary cross-entropy and all
 We keep the lab's baseline hyperparameters across architectures and evaluate the final checkpoint without averaging.
 
 \textbf{Estimating the epoch budget.}
+On Loquacious, each sub-epoch covers 1000\,h of audio.
 For each configuration, a pilot job measures the time $t$ between the first and second checkpoints, including evaluation and checkpoint writing.
 A fresh job trains for $\lfloor25\,\mathrm{h}/t\rfloor$ epochs with the schedule scaled to this duration.
 Most runs completed epochs faster than the pilot and spent 19.5 to 24.2\,h on training steps (\Cref{tab:loops,tab:baselines}).
@@ -72,11 +131,14 @@ The main study allocates 25 GPU-hours to each of 25 configurations on each corpu
 We use NVIDIA H100 GPUs on RWTH Aachen University's CLAIX-2023 cluster.
 The smaller encoders in \Cref{app:kuma} use one L40S on EPFL's Kuma cluster with a 55\,h budget per model.
 
-\section{Variants of the Two Loops}
+\textbf{Sanity checks.}
+The original LibriSpeech baseline completed \base{n_ep} epochs and scored \base{ctc_dev_other}\,\% greedy WER on dev-other. The three-pass, two-loop model with injection completed \twoi{n_ep} epochs and scored \twoi{ctc_dev_other}\,\%. On a different GPU, first compare the pilot timings and resulting epoch counts. For a direct comparison at the original training exposure, use the epoch counts in the relevant results table and scale the learning rate schedule to those counts.
+
+\section{Two-Loop Ablations}
 \label{app:variants}
 
-\Cref{fig:experiments,fig:passes} show how we construct the variants and combine the inputs to each pass.
-Starting from the two-loop model with all three mechanisms, we test five changes (\Cref{tab:variants,tab:variants-depth}).
+\Cref{fig:experiments} shows how the encoder variants differ. Within each loop, we combine the inputs as shown in \Cref{fig:passes}.
+Starting from the two-loop model with all three mechanisms, we test five changes. \Cref{tab:variants} reports their effect on LibriSpeech WER.
 
 \textbf{Where to encode the pass number.}
 We replace the input embedding with a separate scale and offset in every layer normalization within the loop.
@@ -92,7 +154,7 @@ Removing the coda worsens all four reported LibriSpeech scores relative to the m
 \textbf{How far to propagate gradients.}
 We backpropagate only through the last pass of each loop~\cite{geiping2025recurrentdepth}, with and without zero initialization.
 This permits more epochs, but the standard initialization fails on LibriSpeech.
-At the end of the first loop the loss is still close to that of full backpropagation (\var{last pass}{ctc_16} versus \var{all additions}{ctc_16}).
+\Cref{tab:variants-depth} shows where the losses diverge. At the end of the first loop the loss is still close to that of full backpropagation (\var{last pass}{ctc_16} versus \var{all additions}{ctc_16}).
 In the second loop the successive losses are \var{last pass}{ctc_20}, \var{last pass}{ctc_24} and \var{last pass}{ctc_28}, whereas full backpropagation ends at \var{all additions}{ctc_28}.
 
 Zero initialization avoids this failure but costs 0.5 to 0.8 percentage points relative to full backpropagation with the same initialization.
@@ -110,14 +172,6 @@ On Loquacious, truncation with standard initialization increases test WER by abo
   The lower rows vary loop placement, pass count and the signals available to each pass.}
   \label{fig:experiments}
 \end{figure*}
-
-\begin{figure}[t]
-  \centering
-  \resizebox{\columnwidth}{!}{\input{figures/passes}}
-  \caption{\textbf{Input to pass $p$.}
-  The encoder combines the previous state $h_{p-1}$ with its projected CTC prediction, the scaled loop input $h_0$ for $p\geq2$, and the pass embedding $e_p$.}
-  \label{fig:passes}
-\end{figure}
 
 \input{tables/variants}
 \input{tables/variants-depth}
@@ -148,7 +202,7 @@ The architectures differ in several respects, so this comparison cannot isolate 
 
 \Cref{tab:loops} extends the main comparison to all four LibriSpeech splits.
 On test-other, rescoring a CTC beam with the attention decoder reduces WER by \rescgain\ percentage points.
-Joint search yields up to another 0.3 points (\Cref{tab:decoding,fig:wer-search}).
+Joint search yields up to another 0.3 points (\Cref{tab:decoding}). \Cref{fig:wer-search} compares the three decoding methods across encoder designs.
 The difference between the baseline and the two-loop model with prelude injection shrinks from 0.28 points with greedy decoding to 0.03 points with joint search.
 \Cref{tab:ctc-depth} lists the validation losses underlying \Cref{fig:ctc-depth}.
 
@@ -167,7 +221,7 @@ The difference between the baseline and the two-loop model with prelude injectio
 \section{Loquacious Results by Source}
 \label{app:loquacious}
 
-\Cref{tab:loq-loops,tab:loq-variants,tab:loq-baselines} report results on the mixed evaluation sets.
+\Cref{tab:loq-loops} compares one and two loops on the mixed Loquacious evaluation sets. \Cref{tab:loq-variants} reports additional two-loop ablations, and \Cref{tab:loq-baselines} compares encoders without loops.
 Overall WER weights each source by its reference word count, so the aggregate can conceal changes on smaller sources.
 
 With greedy decoding, two loops with two passes each perform especially well on the LibriSpeech subset (\Cref{tab:loq-sources-ctc}).
@@ -186,32 +240,9 @@ On the LibriSpeech subset the baseline and the two-pass, two-loop model differ b
 {\setlength{\tabcolsep}{2pt}\input{tables/loq-sources}}
 
 
-\section{Reducing Encoder Size at Fixed Depth}
-\label{app:kuma}
-
-We compare a 16-block Conformer with an eight-block encoder that applies its middle four blocks three times.
-Both perform 16 block applications, but the loop uses 196M encoder parameters compared with 389M for the baseline.
-We apply CTC losses after each pass and after the final block.
-
-We run this comparison on a 46\,GB NVIDIA L40S on EPFL's Kuma cluster.
-Relative to \Cref{app:repro}, we halve the batch size and allocate 55\,h per run.
-The different hardware and batch size make comparisons within \Cref{tab:kuma} more informative than comparisons with the H100 runs.
-
-Our LARM implementation follows Kaloga et al.~\cite{kaloga2026larm} in combining prediction feedback, input injection and FiLM depth conditioning.
-With identical weights and no prelude or coda, its CTC outputs agree with the reference implementation to within $10^{-7}$ after every pass.
-With greedy decoding, the combined design comes closest to the baseline on dev-other.
-Adding injection or self-conditioning individually gives smaller benefits or none.
-With joint decoding, all fixed-pass loops trail the baseline by 0.14 to 0.25 percentage points on dev-other.
-
-\textbf{Varying depth at inference.}
-We train a separate model with a random pass count~\cite{geiping2025recurrentdepth}.
-This requires disabling CUDA graphs in our implementation and slows training by a factor of 2.2.
-The model completes \nval{kuma}{rnd}{n_ep} epochs compared with \nval{kuma}{larm}{n_ep} for fixed depth.
-This difference confounds comparisons between the two training strategies.
-Holding the checkpoint fixed, however, lets us vary the number of passes at inference (\Cref{tab:kuma-passes}).
-Most of the WER reduction occurs between one and two passes, and the results change little beyond three.
-
-\begin{table*}[t]
+\makeatletter
+\twocolumn[{
+\begin{minipage}{\textwidth}\def\@captype{table}
   \centering
   \caption{\textbf{LibriSpeech WER (\%) on one L40S.}
   Each run has a 55\,h budget. Fixed-depth encoders perform 16 block applications.
@@ -220,18 +251,46 @@ Most of the WER reduction occurs between one and two passes, and the results cha
   \footnotesize
   \setlength{\tabcolsep}{3.5pt}
   \input{tables/notes-kuma}
-\end{table*}
+\end{minipage}\par\medskip
 
-\begin{table}[t]
+}]
+\makeatother
+\small
+\section{Reducing Encoder Size at Fixed Depth}
+\label{app:kuma}
+
+We compare a 16-block Conformer with an eight-block encoder that applies its middle four blocks three times.
+Both perform 16 block applications, but the loop uses 196M encoder parameters compared with 389M for the baseline.
+We apply CTC losses after each pass and after the final block.
+
+We run this comparison on a 46\,GB NVIDIA L40S on EPFL's Kuma cluster.
+We halve the LibriSpeech batch limits to about 8M samples, 2176 labels and 64 sequences and allocate 55\,h per run.
+The different hardware and batch size make comparisons within \Cref{tab:kuma} more informative than comparisons with the H100 runs.
+
+Our LARM implementation follows Kaloga et al.~\cite{kaloga2026larm} in combining prediction feedback, input injection and FiLM depth conditioning.
+With identical weights and no prelude or coda, its CTC outputs agree with the reference implementation to within $10^{-7}$ after every pass.
+With greedy decoding, the combined design comes closest to the baseline on dev-other.
+Adding injection or self-conditioning individually gives smaller benefits or none.
+With joint decoding, all fixed-pass loops trail the baseline by 0.14 to 0.25 percentage points on dev-other.
+
+\begin{table}[!t]
   \centering
   \caption{\textbf{Passes at recognition time.} Greedy CTC WER (\%) on LibriSpeech for the model trained with a random number of passes in \Cref{tab:kuma}.}
   \label{tab:kuma-passes}
   \footnotesize
-  \setlength{\tabcolsep}{4pt}
+  \setlength{\tabcolsep}{3pt}
   \input{tables/notes-kuma-passes}
 \end{table}
 
-\section{Negative Results and Implementation Lessons}
+\textbf{Varying depth at inference.}
+We train a separate model with a random pass count~\cite{geiping2025recurrentdepth}. For each batch, draw $\log\lambda\sim\mathcal{N}(\log 2-0.5^2/2,0.5^2)$ and $K=1+\mathrm{Poisson}(\lambda)$, giving three passes on average. We backpropagate through the last $\min(K,3)$ passes and apply CTC losses after the first pass and the coda. At inference, evaluate the same checkpoint with $K=1,\ldots,6$.
+Sampling a different depth for each batch requires disabling CUDA graphs in our implementation and slows training by a factor of 2.2.
+The model completes \nval{kuma}{rnd}{n_ep} epochs compared with \nval{kuma}{larm}{n_ep} for fixed depth.
+This difference confounds comparisons between the two training strategies.
+Holding the checkpoint fixed, however, lets us vary the number of passes at inference (\Cref{tab:kuma-passes}).
+Most of the WER reduction occurs between one and two passes, and the results change little beyond three.
+
+\section{Implementation Lessons and Failure Modes}
 \label{app:negative}
 
 \textbf{Architecture.}
@@ -254,29 +313,12 @@ Initially, models of different sizes ran at nearly identical speeds.
 A small number of data loader processes each started one thread per CPU core, limiting throughput.
 We removed the bottleneck by increasing the number of processes and restricting each to one thread.
 
-\section{Use of AI Tools}
+\section{AI Use Statement}
 \label{app:ai}
 
-We used Anthropic's Claude through Claude Code to assist with implementation, experiment management and writing.
-We also used OpenAI Codex to revise the report, check claims against the result tables and inspect the compiled document.
-
-\textbf{Implementation.}
-We chose the model designs and used Claude to help implement and refactor the encoder, budget jobs, experiment recipes, tests and ports of reference implementations.
-We reviewed the code and compared ports against available reference code (\Cref{app:kuma}).
-
-\textbf{Experiments.}
-We decided which runs to launch.
-Claude helped stage jobs on the clusters, monitor queues and diagnose failed or slow runs (\Cref{app:negative}).
-
-\textbf{Analysis and writing.}
-We used AI assistance to develop scripts for tables and plots, draft and edit the report including this disclosure, and check references.
-All experimental results come from our own runs.
-We take responsibility for the analysis and the final text.
+We used Claude Code and OpenAI Codex to help draft and revise the report from our notes, discuss possible explanations for the results, check references and compare claims with the recorded scores. Claude Code also assisted with implementing and testing the encoder and training recipes, monitoring cluster jobs and diagnosing failures. We used these tools to prepare tables and figures and to check the compiled report. We chose the experiments and ran the models. The reported measurements come from those runs. We take responsibility for the interpretation and the final content of this work.
 
 \section{Contributions of the Authors}
 \label{app:contrib}
 
-D.~N.: budget protocol, loop encoder with groups, the 25 encoders on LibriSpeech and Loquacious (\Cref{sec:results}), report.
-O.~K.: partial RoPE, first looped encoder and port of the loop of \cite{kaloga2026larm}, random number of passes,
-the runs with half the parameters on Kuma (\Cref{app:kuma}).
-T.~A. conducted additional experiments on iterative refinement outside the scope of this report.
+D.~N. developed the training budget protocol and grouped loop encoder, ran the 25 configurations on both corpora and wrote the report. O.~K. implemented partial RoPE, the initial looped encoder and the adaptation of~\cite{kaloga2026larm}, and ran the parameter and inference depth studies on Kuma. T.~A. conducted additional experiments on iterative refinement outside the scope of this report.

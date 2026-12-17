@@ -99,15 +99,14 @@ With \emph{prelude injection}, it can also revisit the acoustic representation c
 Finally, we test whether a learned \emph{pass embedding} helps the same layers perform different roles early and late in the loop.
 
 \textbf{Problem.}
-Previous studies of weight sharing in ASR have compared encoders after a fixed number of training epochs.
-Bai et al.~\cite{bai2022sharing} trained all models for 80 epochs, while Kaloga et al.~\cite{kaloga2026larm} trained most for 50.
+In related work on weight sharing in ASR~\cite{bai2022sharing,kaloga2026larm}, encoders are often compared after a fixed number of training epochs (\Cref{sec:related}).
 We argue that matching epochs alone is insufficient when training time is limited.
 Each extra pass makes an epoch longer, so a looped encoder can consume more GPU hours to see the same amount of data.
 We therefore compare looped and conventional encoders under the same training budget, allowing faster models to complete more epochs.
 On LibriSpeech, for example, the baseline completes \base{n_ep} epochs compared with \lp{n_ep} for the plain single loop.
 
 The choice of encoder also matters.
-Kaloga et al.~\cite{kaloga2026larm} study prediction feedback in a looped Transformer, while Bai et al.~\cite{bai2022sharing} reuse groups of Conformer blocks to reduce model size.
+Previous studies have explored both parameter sharing in Conformers and prediction feedback in looped Transformers.
 In our LibriSpeech experiments, a 16-block Conformer achieves lower word error rates than all three Transformer++ baselines, including two of comparable size (\Cref{app:baselines}).
 We therefore ask how best to use feedback between passes in this stronger baseline under a fixed training budget.
 
@@ -123,134 +122,167 @@ Our code and recipes are available online.\footnote{\url{https://github.com/navv
 \begin{figure*}[t]
   \centering
   \resizebox{0.97\textwidth}{!}{\input{figures/encoders}}
-  \caption{\textbf{How the encoders process one utterance.}
-  Each circle marks a CTC loss and gives the number of block applications up to that point.
-  The colored arrows show the three signals added to the input of a shared block group.}
+  \caption{\textbf{Conformer encoders unrolled across depth.}
+  All three use 16 distinct blocks. The numbers below each row count block applications.
+  Each loop reuses its own input on passes 2 and 3. In the two-loop encoder, the second loop receives the output of the first.}
   \label{fig:encoders}
 \end{figure*}
 
 
-\section{Looped Encoders}
+\section{Related Work}
+\label{sec:related}
+
+\textbf{What should a model repeat?}
+The Universal Transformer~\cite{dehghani2019universal} repeatedly updates the same sequence of hidden states.
+In language models, this allows additional reasoning at inference time~\cite{geiping2025recurrentdepth}.
+The best placement of the loop depends on the budget. Ekbote et al.~\cite{ekbote2026loop} found that repeating the full decoder favored parameter efficiency, whereas repeating the middle layers made better use of training compute.
+
+\textbf{How does this translate to speech?}
+Sharing Conformer blocks can reduce model size~\cite{bai2022sharing,rolland2025shared}.
+Keeping the first and last layers outside the loop also improves recognition in recursive Transformers~\cite{rolland2026depth}.
+A separate line of work studies how to refine a prediction at inference time, either by feeding it back into the encoder~\cite{kaloga2026larm} or by updating a latent prefix~\cite{chung2026latent}.
+
+\textbf{Our contribution.}
+We bring these questions together by testing whether the same feedback helps when we split one loop into two.
+Earlier ASR studies fixed training at 80~\cite{bai2022sharing} or 60 epochs~\cite{rolland2026depth}.
+Our time budget makes each additional pass compete with further training.
+
+\section{Methodology}
 \label{sec:encoders}
 
-\textbf{Baseline.}
-We use a joint Connectionist Temporal Classification (CTC) and attention-based encoder-decoder (AED) model~\cite{ctc,kim2017joint,Zeyer2026TextUtilPseudoSpeechEnc}.
-A convolutional frontend reduces the frame rate sixfold.
-The encoder consists of 16 Conformer blocks of dimension 1024, followed by a six-layer Transformer decoder.
-We apply rotary position embeddings (RoPE)~\cite{su2023roformerenhancedtransformerrotary} to half the dimensions of each attention head and compute CTC losses after blocks 4, 10 and 16.
+\subsection{Baseline Architecture}
+\textit{a) Acoustic encoder.}
+Our joint CTC/AED model~\cite{kim2017joint,Zeyer2026TextUtilPseudoSpeechEnc} maps log-mel features $x_1^{T'}$ to a sequence of acoustic representations $z_1^T$.
+A convolutional frontend reduces the frame rate sixfold before the 16 Conformer blocks,
+\[
+  z_1^T = \operatorname{Conformer}(\operatorname{Subsample}(x_1^{T'})).
+\]
 
-\textbf{Where to loop.}
-We keep the first four blocks (the \emph{prelude}) and the last four (the \emph{coda}) outside the loop.
-In the single-loop design, the encoder runs the middle eight blocks three times.
-We write this as $4+8\times3+4$.
-Each execution of a block counts as one \emph{block application}, so these 16 distinct blocks perform 32 applications (\Cref{fig:encoders}).
+\textit{b) CTC output.}
+At frame $t$, we predict a distribution $q_t=\operatorname{softmax}(C(z_t))$ over tokens and a blank.
+Connectionist Temporal Classification (CTC)~\cite{ctc} sums over alignments $\pi$ of transcript $y_1^S$,
+\[
+  p_{\mathrm{CTC}}(y_1^S \mid z_1^T)
+  = \sum_{\pi:\,\mathcal{B}(\pi)=y_1^S}
+    \prod_{t=1}^{T} q_t(\pi_t).
+\]
+Here $\mathcal{B}$ merges consecutive repetitions and then removes blanks.
+We apply CTC losses after blocks 4, 10 and 16.
 
-The two-loop design, $4+4\times3+4\times3+4$, performs the same amount of work in a different order.
-The first group of four blocks finishes all three passes before the second group begins.
-This lets the two groups learn different stages of the refinement process.
-
-\textbf{What each pass receives.}
-In a plain loop the shared blocks receive only the hidden states from the preceding pass.
-We propose three additions to this input and evaluate them both with a single loop and with two loops.
-Let $h_0$ denote the representation entering a loop and $h_p$ the output of pass $p$.
-With all three additions, the input to pass $p$ is
-\begin{equation*}
-  h_{p-1}
-  + \underbrace{W \operatorname{softmax}(C \, h_{p-1})}_{\text{self-conditioning}}
-  + \underbrace{[p \geq 2] \; \alpha \, h_0}_{\text{prelude injection}}
-  + \underbrace{e_p}_{\text{pass embedding}} .
-\end{equation*}
-\textit{Self-conditioning.}
-The shared CTC head $C$ predicts a distribution over tokens at each frame.
-We project these probabilities back to the encoder dimension with $W$ and add them to the hidden state~\cite{nozaki21_interspeech}.
-This preserves competing hypotheses when the model is uncertain.
-To train these predictions, we add a CTC loss after every pass~\cite{lee2021interctc}.
-For a single loop, this adds losses at applications 12 and 20 to the existing losses at 4, 28 and 32.
-We also train a version with these losses alone to measure the effect of feeding predictions back.
-
-\textit{Prelude injection.}
-The hidden state changes with every pass, but the representation entering the loop stays fixed.
-Starting with the second pass, we add this representation back with a learned weight $\alpha$ initialized to 0.5~\cite{bansal2022algorithm,geiping2025recurrentdepth}.
-For the first loop, $h_0$ is the prelude output.
-For the second, it is the output of the first loop.
-
-\textit{Pass embedding.}
-The shared blocks have no explicit indication of how many times they have run.
-We give each pass a learned vector $e_p$, initialized to zero and added at every frame.
-This lets the blocks condition their updates on the pass number without learning a separate set of weights for each pass.
-
-\textbf{Controls.}
-We train two non-looped Conformers with eight CTC losses, one after every second block, using a shared output head.
-One also uses self-conditioning.
-We vary the positional encoding and compare against three Transformer++ encoders without convolution (\Cref{app:baselines}).
-\Cref{app:variants} describes five further variants of the two-loop design.
-
-\section{Experimental Setup}
-\label{sec:setup}
-
-\textbf{Data.}
-LibriSpeech~\cite{panayotov2015librispeech} provides 960\,h of read speech.
-Loquacious~\cite{parcollet2025loquacious} spans 25\,000\,h of audiobooks, parliamentary proceedings, crowdsourced recordings and web audio.
-We use 80-dimensional log-mel features and a vocabulary of 10k SentencePiece units~\cite{kudo-richardson-2018-sentencepiece}.
-
-\textbf{Training.}
-We follow the RETURNN recipe of~\cite{Zeyer2026TextUtilPseudoSpeechEnc,zeyer2018:returnn} with Muon~\cite{jordan2024muon}, a peak learning rate of $5\cdot10^{-3}$ and no dropout.
-We apply SpecAugment~\cite{Park2019SpecaugmentOL} to both corpora and speed perturbation to LibriSpeech.
-The decoder cross-entropy terms and each CTC loss carry unit weight (\Cref{app:repro}).
-
-\textbf{Training budget.}
-We allocate 25\,h on one NVIDIA H100 per configuration and corpus.
-For each configuration, we time the second epoch of a pilot run, including evaluation, then schedule as many complete epochs as fit the budget.
-We rescale the learning rate schedule accordingly.
-On Loquacious, each sub-epoch covers 1000\,h of speech.
-Actual training times vary because the timing run only estimates throughput.
-
-\textbf{Evaluation.}
-We report WER on LibriSpeech dev-other and test-other and on the mixed Loquacious dev and test sets.
-Greedy CTC collapses the most likely frame-level path.
-AED+CTC combines both scores in a time-synchronous search, with the decoder weight selected on development data (\Cref{app:decoding}).
-We train each ASR configuration once, so small WER differences should be interpreted cautiously.
+\textit{c) Attention-based encoder-decoder (AED).}
+The final CTC head and the Transformer decoder share the encoder output $z_1^T$. The decoder also conditions on previous tokens,
+\[
+  p_{\mathrm{AED}}(y_1^S \mid z_1^T)
+  = \prod_{s=1}^{S} p(y_s \mid y_{<s}, z_1^T).
+\]
+We train both branches jointly. During AED+CTC decoding, we combine their scores to rank candidate transcripts.
 
 \begin{table*}[t]
   \centering
-  \caption{\textbf{Word error rate (\%) under a 25 GPU-hour budget per run.}
-  All encoders use 16 distinct blocks. Block applications count repeated executions.
-  Within each group, a plus sign adds one change to the preceding row.
-  Bold marks the lowest WER in each column.}
+  \caption{\textbf{WER (\%) for 16-block Conformers targeting 25 GPU-hours per run.}
+  All looped models also have CTC losses after the prelude and coda. Checkmarks indicate active mechanisms. Bold marks column minima.}
   \label{tab:main}
   \footnotesize
-  \setlength{\tabcolsep}{5.5pt}
+  \setlength{\tabcolsep}{2pt}
+  \renewcommand{\arraystretch}{1.21}
   \input{tables/main}
 \end{table*}
 
 
-\section{Results}
+\subsection{Looped Conformer Architecture}
+
+The \emph{prelude} $P$ (blocks 1--4) maps the subsampled features $X$ to an initial state $H_0=P(X)$.
+The \emph{loop body} refines this representation over $K$ passes.
+The \emph{coda} $D$ (blocks 13--16) maps the final state to the encoder output used by CTC and the attention decoder.
+\Cref{fig:encoders} shows how both designs repeat only the middle eight blocks.
+
+\textit{a) Recurrence over depth.}
+A group $F_\theta$ of $m$ blocks processes the entire sequence on every pass with shared weights $\theta$,
+\[
+ H_p=F_\theta(H_{p-1}),\qquad p=1,\ldots,K.
+\]
+Each state $H_p\in\mathbb{R}^{T\times d}$ retains the same frame positions. Repetition increases depth from $m$ to $mK$ block applications within the group.
+
+\textit{b) One loop or two.}
+Let $A$ and $B$ denote blocks 5--8 and 9--12, respectively. A single loop alternates the groups. Two loops finish all passes through $A$ before starting $B$.
+The plain encoders thus compute
+\[
+\begin{aligned}
+ z_{\mathrm{one}} &= D\big((B\circ A)^K(P(X))\big),\\
+ z_{\mathrm{two}} &= D\big(B^K(A^K(P(X)))\big).
+\end{aligned}
+\]
+Powers denote repeated composition. Both designs perform $8+8K$ block applications (32 for $K=3$), but only the single loop feeds the output of $B$ back into $A$.
+
+\begin{figure}[t]
+  \centering
+  \resizebox{0.94\columnwidth}{!}{\input{figures/passes}}
+  \caption{\textbf{Conditioning a single pass.} From pass two onward, the loop receives both its fixed input $H_0$ and the evolving state $H_{p-1}$.}
+\label{fig:passes}
+\end{figure}
+
+\subsection{Conditioning Between Passes}
+
+Let $U_p$ denote the input to the shared Conformer blocks at pass $p$ and $H_p=F_\theta(U_p)$ their output.
+In a standard loop, the previous pass supplies the entire input, $U_p=H_{p-1}$.
+\Cref{fig:passes} shows how we combine the previous state with three additional signals to form $U_p$.
+Each group starts its own pass count at one.
+
+\textit{a) Self-conditioning.}
+A shared CTC head converts each frame of $H_{p-1}$ into a distribution over tokens and the blank symbol.
+We project the full distribution back to the hidden dimension~\cite{nozaki21_interspeech},
+\[
+\begin{aligned}
+ Q_{p-1} &= \operatorname{softmax}(C(H_{p-1})),\\
+ U_p^{(1)} &= H_{p-1}+W(Q_{p-1}).
+\end{aligned}
+\]
+The affine map $W$ preserves the time axis, so every frame receives feedback about competing tokens without committing to a transcript.
+Feedback starts at the prelude output and continues into the coda.
+A control uses the same per-pass CTC losses~\cite{lee2021interctc} without feedback.
+
+\textit{b) Prelude injection.}
+While $H_{p-1}$ evolves, the input $H_0$ to each group remains fixed.
+We give later passes a direct path to this representation~\cite{bansal2022algorithm,geiping2025recurrentdepth},
+\[
+ U_p^{(2)}=U_p^{(1)}+\mathbf{1}_{p>1}\,\alpha H_0.
+\]
+Pass one already receives $H_0$. Each group learns its own scale $\alpha$ and reuses its own input. The first loop injects the prelude output, the second the final state of the first loop.
+
+\textit{c) Pass embeddings.}
+To distinguish passes even when their states are similar, we add a learned vector $e_p$ to every frame $t$,
+\[
+ U_{p,t}^{(3)}=U_{p,t}^{(2)}+e_p.
+\]
+Each loop learns its own embeddings while sharing the Conformer weights across passes.
+
+\section{Experimental Setup}
+\label{sec:setup}
+
+We train 25 configurations on each of two corpora, LibriSpeech~\cite{panayotov2015librispeech} (960\,h of read speech) and Loquacious~\cite{parcollet2025loquacious} (25\,000\,h from multiple sources).
+A pilot run determines how many epochs fit into 25\,h on one H100.
+We report WER for greedy CTC and joint AED+CTC decoding.
+\Cref{tab:main} reports WER on both corpora. Each ablation measures the change relative to the preceding configuration within its group.
+Appendix~\ref{app:repro} details the controls and training protocol.
+
+\section{Experimental Results}
 \label{sec:results}
 
-\subsection{How the Loop Design Affects LibriSpeech Recognition}
+\subsection{Two Short Loops Improve Recognition}
 
-\textbf{Repeating blocks alone.}
-Both plain loops perform 32 block applications, twice as many as the baseline, but neither improves recognition (\Cref{tab:main}).
-On test-other, greedy WER rises from \base{ctc_test_other}\,\% to \lp{ctc_test_other}\,\% with one loop and \two{ctc_test_other}\,\% with two.
-Training the encoder to predict the transcript after each pass brings these rates down to \ctcp{ctc_test_other}\,\% and \twoc{ctc_test_other}\,\%, respectively.
-We use these models to examine what each additional input contributes.
+In \Cref{tab:main}, two four-block loops give the lowest greedy WER on both corpora. On LibriSpeech, three passes per loop with self-conditioning and prelude injection reduce WER from \base{ctc_dev_other}\,\% to \twoi{ctc_dev_other}\,\% on dev-other and from \base{ctc_test_other}\,\% to \twoi{ctc_test_other}\,\% on test-other. On Loquacious, two passes with both mechanisms and pass embeddings reduce test WER from \loq{Conformer (baseline)}{ctc_test}\,\% to \loq{Two loops, two passes}{ctc_test}\,\%.
 
-\textbf{Self-conditioning helps most in the single loop.}
-Feeding predictions back into the same eight blocks reduces test-other WER from \ctcp{ctc_test_other}\,\% to \scond{ctc_test_other}\,\% with greedy CTC and from \ctcp{aed_test_other}\,\% to \scond{aed_test_other}\,\% with joint decoding.
-With two loops, the corresponding gains are only 0.07 and 0.01 percentage points.
-The non-looped control with eight losses and self-conditioning also reaches \nols{ctc_test_other}\,\% with greedy CTC, close to the two-loop result of \twos{ctc_test_other}\,\%.
+\textbf{Loop placement.}
+The Conformer already outperforms all three Transformer++ baselines (\Cref{tab:baselines}), including the two of comparable size (\Cref{tab:matched}). With 16 blocks, 32 applications, self-conditioning and prelude injection, splitting one eight-block loop into two four-block loops lowers LibriSpeech test-other WER from \inj{ctc_test_other}\,\% to \twoi{ctc_test_other}\,\% with greedy CTC and from \inj{aed_test_other}\,\% to \twoi{aed_test_other}\,\% with joint decoding.
 
-\textbf{Prelude injection helps most with two loops.}
-Giving each group of four blocks access to its own starting representation reduces greedy WER from \twos{ctc_dev_other}\,\% to \twoi{ctc_dev_other}\,\% on dev-other and from \twos{ctc_test_other}\,\% to \twoi{ctc_test_other}\,\% on test-other.
-Joint test-other WER also falls from \twos{aed_test_other}\,\% to \twoi{aed_test_other}\,\%.
-This run completed \twoi{n_ep} epochs compared with \twos{n_ep} without injection, so we cannot attribute the full difference to injection.
-With one loop, injection improves joint test-other WER but slightly worsens greedy WER.
+\textbf{Self-conditioning.}
+With one loop, supervising every pass reduces greedy test-other WER from \lp{ctc_test_other}\,\% to \ctcp{ctc_test_other}\,\%. Feeding the predictions back lowers it further to \scond{ctc_test_other}\,\% at the same \scond{n_ep} epochs. With two loops, predictions are already supervised every four blocks. Feedback yields a smaller gain, from \twoc{ctc_test_other}\,\% to \twos{ctc_test_other}\,\%. A non-looped encoder with eight losses and feedback reaches \nols{ctc_test_other}\,\%.
 
-\textbf{Pass embeddings give mixed results.}
-Adding a pass embedding to the two-loop model lowers joint test-other WER from \twoi{aed_test_other}\,\% to \twoe{aed_test_other}\,\%, the lowest value in \Cref{tab:main}.
-Yet joint dev-other WER rises from \twoi{aed_dev_other}\,\% to \twoe{aed_dev_other}\,\%, and greedy WER rises on both splits.
-With one loop, joint test-other WER stays at \emb{aed_test_other}\,\%.
-We therefore find no consistent advantage to explicitly encoding the pass number.
+\textbf{Prelude injection.}
+With two loops, restoring each group's input improves all four LibriSpeech scores. Greedy dev-other WER falls from \twos{ctc_dev_other}\,\% to \twoi{ctc_dev_other}\,\% and joint test-other WER from \twos{aed_test_other}\,\% to \twoi{aed_test_other}\,\%. The second loop can revisit the first loop's refined output, a signal unavailable to a single loop. This may explain why injection helps more with two loops. The model with injection also completed \twoi{n_ep} epochs versus \twos{n_ep} without it.
+
+\textbf{Pass embeddings.}
+Adding a pass embedding gives the lowest joint test-other WER (\twoe{aed_test_other}\,\% versus \base{aed_test_other}\,\% for the baseline). On dev-other, the same change raises WER from \twoi{aed_dev_other}\,\% to \twoe{aed_dev_other}\,\%. The hidden state may already convey how far recognition has progressed. Conditioning normalization layers on the pass index also gives mixed results (\Cref{tab:variants}).
 
 \begin{figure}[t]
   \centering
@@ -261,73 +293,52 @@ We therefore find no consistent advantage to explicitly encoding the pass number
   \label{fig:ctc-depth}
 \end{figure}
 
-\textbf{How many passes are useful?}
-In the single loop, validation loss drops from \ctcp{ctc_12} to \ctcp{ctc_20} between the first two passes and reaches \ctcp{ctc_28} after the third (\Cref{fig:ctc-depth}).
-Reducing the two-loop model to two passes per loop allows \twotwo{n_ep} epochs and gives \twotwo{ctc_test_other}\,\% greedy WER on test-other, close to the three-pass result with injection.
-Additional experiments with normalization, initialization and gradient flow appear in \Cref{app:variants}.
+\begin{table}[t]
+  \centering
+  \caption{Non-looped encoders of comparable size. WER (\%) on LibriSpeech test-other.}
+  \label{tab:matched}
+  \footnotesize
+  \begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrr@{}}
+    \toprule
+    Encoder & Params & Greedy CTC & AED+CTC \\
+    \midrule
+    Conformer & 389M & \textbf{\base{ctc_test_other}} & \textbf{\base{aed_test_other}} \\
+    Transformer++ (30 blocks) & 388M & \tpp{ctc_test_other} & \tpp{aed_test_other} \\
+    Transformer++ (width 1408) & 390M & \tppw{ctc_test_other} & \tppw{aed_test_other} \\
+    \bottomrule
+  \end{tabular*}
+\end{table}
 
-\subsection{Do the Same Designs Work on Loquacious?}
+\subsection{How Many Passes Fit the Budget?}
 
-The two-loop design again gives the lowest greedy WER among looped encoders, but the number of passes matters more here.
-With three passes per loop, adding self-conditioning, prelude injection and pass embeddings changes greedy test WER by at most 0.04 percentage points at each step.
-None of these models matches the baseline (\Cref{tab:main}).
+With pass embeddings, two passes per loop allow \twotwo{n_ep} LibriSpeech epochs instead of \twoe{n_ep} for three. Greedy test-other WER improves from \twoe{ctc_test_other}\,\% to \twotwo{ctc_test_other}\,\%. Joint decoding favors three passes (\twoe{aed_test_other}\,\% versus \twotwo{aed_test_other}\,\%).
 
-Reducing each loop to two passes increases the training budget in sub-epochs from \loq{+ pass emb., two loops}{n_ep} to \loq{Two loops, two passes}{n_ep}.
-Greedy test WER falls to \loq{Two loops, two passes}{ctc_test}\,\%, compared with \loq{Conformer (baseline)}{ctc_test}\,\% for the baseline.
-A conventional Conformer with full RoPE achieves a similar \loq{Conformer, full RoPE}{ctc_test}\,\%.
-With joint decoding, the two-pass model reaches \loq{Two loops, two passes}{aed_test}\,\%, compared with \loq{Conformer (baseline)}{aed_test}\,\% for the baseline and \loq{Conformer, full RoPE}{aed_test}\,\% for full RoPE.
+To separate inference depth from training time, we vary the pass count at a single checkpoint trained with random depth~\cite{geiping2025recurrentdepth}. Greedy dev-other WER drops from \nval{kuma-passes}{1}{dev_other}\,\% to \nval{kuma-passes}{2}{dev_other}\,\% on the second pass and reaches \nval{kuma-passes}{3}{dev_other}\,\% on the third (\Cref{tab:kuma-passes}). A similar pattern appears in the single loop with per-pass supervision. Validation loss falls from \ctcp{ctc_12} to \ctcp{ctc_20} and stays at \ctcp{ctc_28} (\Cref{fig:ctc-depth,tab:ctc-depth}).
 
-The mixed test set hides differences across sources (\Cref{tab:loq-sources-ctc,tab:loq-sources}).
-With greedy decoding, the two-pass model improves on the baseline by 0.25 percentage points on the LibriSpeech subset, performs similarly on VoxPopuli and loses about 0.2 points on Common Voice.
-Read speech alone would therefore give an incomplete picture of the trade-off.
+\subsection{Training Exposure on Loquacious}
 
-\subsection{Reusing Blocks to Reduce Model Size}
+Reducing each loop from three passes to two lets the encoder process \loq{Two loops, two passes}{n_ep} instead of \loq{+ pass emb., two loops}{n_ep} sub-epochs, an extra 16\,000 hours of audio. Greedy test WER improves from \loq{+ pass emb., two loops}{ctc_test}\,\% to \loq{Two loops, two passes}{ctc_test}\,\% and joint WER from \loq{+ pass emb., two loops}{aed_test}\,\% to \loq{Two loops, two passes}{aed_test}\,\% (\Cref{tab:loq-loops}). Greater exposure may help on this diverse corpus. Relative to the baseline, the two-pass model lowers greedy WER by 0.25 points on LibriSpeech but raises it by 0.21 on Common Voice (\Cref{tab:loq-sources-ctc}).
+
+\subsection{Parameter Efficiency}
 \label{sec:other}
 
-So far we have kept the number of distinct blocks fixed and increased the number of applications.
-We now hold the number of applications at 16 and ask how many distinct blocks we need.
-The design $2+4\times3+2$ uses only eight, reducing the encoder from 389M to 196M parameters.
+At 16 block applications, repeating four of eight blocks reduces encoder size from 389M to 196M parameters. With feedback, injection and depth conditioning~\cite{kaloga2026larm}, greedy dev-other WER stays within 0.02 points of the baseline (\nval{kuma}{larm}{ctc_dev_other}\,\% versus \nval{kuma}{base}{ctc_dev_other}\,\%). Both models received 55\,h on one L40S (\Cref{tab:kuma}).
 
-In a separate comparison on one L40S with 55\,h per model (\Cref{app:kuma}), the smaller loop reaches \nval{kuma}{loop}{ctc_dev_other}\,\% greedy WER on dev-other, compared with \nval{kuma}{base}{ctc_dev_other}\,\% for the baseline.
-Combining feedback, injection and depth conditioning as in~\cite{kaloga2026larm} narrows the gap to \nval{kuma}{larm}{ctc_dev_other}\,\% versus \nval{kuma}{base}{ctc_dev_other}\,\%.
-With joint decoding, the fixed-pass models trail the baseline by 0.14 to 0.25 percentage points.
+\section{Conclusion and Discussion}
 
-\subsection{Additional Passes at Inference Time}
+On both corpora, our best greedy systems use two short loops. Each loop combines the previous prediction with its own initial representation. The preferred number of passes depends on the corpus and the decoder.
 
-To vary the number of passes after training, we train a smaller encoder with a random pass count~\cite{geiping2025recurrentdepth}.
-On dev-other, greedy WER falls from \nval{kuma-passes}{1}{dev_other}\,\% after one pass to \nval{kuma-passes}{2}{dev_other}\,\% after two and \nval{kuma-passes}{3}{dev_other}\,\% after three.
-Further passes have little effect.
+On LibriSpeech test-other, the advantage of the three-pass model without pass embeddings narrows from 0.28 points with greedy CTC to 0.03 with joint decoding (\Cref{fig:wer-search}). The attention decoder may resolve some of the same ambiguities as prediction feedback. On Loquacious, two passes deliver the best greedy result and nearly match the baseline with joint decoding (7.87\,\% versus 7.85\,\%).
 
-\section{Conclusion}
+\textbf{Limitations and future work.}
+Limited GPU availability prevented a systematic study of how the number of loops and passes interacts with the lengths of the prelude and coda. We ran each configuration once, and faster models saw more training data. Future work should vary the prelude and coda independently at fixed depth, repeat runs across seeds and compare matched epoch counts alongside matched training budgets.
 
-Which layers we repeat affects how the encoder uses feedback.
-On LibriSpeech, self-conditioning helps most when all eight middle blocks form a single loop.
-Splitting them into two groups makes prelude injection particularly useful.
-Explicit pass embeddings improve some individual results but do not consistently improve recognition across splits.
-
-Under a fixed training budget, two passes per loop offer a practical compromise.
-They keep greedy WER close to the three-pass result on LibriSpeech and leave time for more training on Loquacious.
-With joint decoding, neither corpus shows a consistent advantage over a conventional Conformer.
-We recommend the conventional encoder when training time is scarce and the smaller loop when parameter storage is the main constraint.
-
-\textbf{Limitations.}
-We trained each ASR configuration once, and differences in measured throughput affected the number of epochs.
-Repeating the comparisons across seeds and matching epoch counts in a separate experiment would help distinguish architectural effects from differences in training exposure.
 
 \section*{Ethical Risks}
 
-Selecting an encoder on audiobooks alone risks increasing errors for people who rely on captions or transcripts of meetings and hearings.
-These users rarely choose the system that records their words.
-Prior work found substantial disparities between Black and white speakers across five commercial ASR systems~\cite{koenecke2020racial}.
+We found no need to collect new speech or personal information for this study. We trained and evaluated our models offline on two public ASR benchmarks and did not deploy them. For speakers whose voices appear in these corpora, the main concern is the reuse of identifiable recordings. We checked the published terms for both datasets. \href{https://www.openslr.org/12/}{OpenSLR} distributes LibriSpeech~\cite{panayotov2015librispeech} under CC BY 4.0. The \href{https://huggingface.co/datasets/speechbrain/LoquaciousSet}{Loquacious dataset card}~\cite{parcollet2025loquacious} lists CC0 for Common Voice and VoxPopuli, CC BY 3.0 for YODAS, and CC BY 4.0 for LibriHeavy, LibriSpeech and People's Speech. Our repository provides recipes and aggregate scores without redistributing recordings. Given this scope, we consider the additional privacy risk to speakers low.
 
-We compared sources within Loquacious (\Cref{tab:loq-sources-ctc}).
-The baseline's greedy WER is \loq{Conformer (baseline)}{ctc_test_librispeech}\,\% on LibriSpeech and \loq{Conformer (baseline)}{ctc_test_commonvoice}\,\% on Common Voice.
-The two-loop model with three passes and prelude injection scores \loq{+ prelude inj., two loops}{ctc_test_librispeech}\,\% and \loq{+ prelude inj., two loops}{ctc_test_commonvoice}\,\%, respectively.
-It performs similarly on read speech while increasing errors on the more challenging source.
-
-We therefore report both mixed and source-specific WER.
-Recording conditions and vocabulary also vary across sources, so these comparisons cannot establish demographic disparities.
-We lack reliable metadata on accent, dialect and age and did not test a mitigation.
+People who rely on captions could be affected indirectly if a model were selected solely on its average WER. A missed word can change the meaning of an instruction, particularly when a listener cannot check the audio. Prior work has documented disparities in commercial ASR~\cite{koenecke2020racial}. We therefore evaluated each Loquacious source separately (\Cref{tab:loq-sources-ctc,tab:loq-sources}). With greedy decoding, our two-pass model reduces overall test WER from 8.60\,\% to 8.47\,\% but increases Common Voice WER from 13.71\,\% to 13.92\,\%. Recording conditions and vocabulary differ across sources, so this comparison cannot establish demographic disparities. Direct harm to caption users is unlikely in our offline study. Deployment would require evaluation with the intended users and recording conditions.
 
 \section*{Acknowledgements}
 

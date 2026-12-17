@@ -11,61 +11,74 @@
     \node[font=\scriptsize, text=inktwo] at (#1,#2-0.55) {#1};}
   % #1 y, #2 end of the encoder
   \newcommand{\frontdec}[2]{%
-    \node[box, font=\scriptsize, minimum height=0.72cm] (f) at (-2.3,#1+0.36) {conv.\\frontend};
+    \node[box, font=\scriptsize, minimum height=0.72cm] (f) at (-2.3,#1+0.36) {Conv.\\frontend};
     \draw[flow] (f) -- (-0.1,#1+0.36);
-    \node[box, font=\scriptsize, minimum height=0.72cm] (d) at (#2+2.6,#1+0.36) {decoder};
+    \node[box, font=\scriptsize, minimum height=0.72cm] (d) at (#2+2.6,#1+0.36) {Decoder};
     \draw[flow] (#2+0.1,#1+0.36) -- (d);}
 
-  % baseline
-  \node[anchor=west] at (-4.0,1.05) {\textbf{Conformer} (baseline): 16 blocks, 16 block applications};
+  % Draw the same three conditioning mechanisms in both layouts.
+  \newcommand{\feedbackarrow}[2]{%
+    \draw[flow,draw=fbgreen,line width=0.9pt,rounded corners=2pt]
+      (#1+0.3,#2-0.27) -- (#1+1.1,#2-0.27) -- (#1+1.1,#2-0.02);}
+  % loop input, block count per pass, bottom of row, embedding superscript
+  \newcommand{\loopgroup}[4]{%
+    \draw[flow,draw=injyellow,line width=0.9pt,rounded corners=2pt]
+      (#1-0.2,#3+0.72) -- (#1-0.2,#3+1.05)
+      -- (#1+2*#2+0.2,#3+1.05) -- (#1+2*#2+0.2,#3+0.74);
+    \draw[flow,draw=injyellow,line width=0.9pt]
+      (#1+#2+0.2,#3+1.05) -- (#1+#2+0.2,#3+0.74);
+    \foreach \pass in {1,2,3}{
+      \pgfmathsetmacro{\startx}{#1+(\pass-1)*#2}
+      \feedbackarrow{\startx}{#3}
+      \draw[flow,draw=embmagenta,line width=0.9pt]
+        (\startx+2.05,#3-0.42) -- (\startx+2.05,#3-0.02);
+      \node[font=\scriptsize,anchor=west,inner sep=1pt]
+        at (\startx+2.05,#3-0.29) {$e_{\pass}#4$};}}
+
+  \node[anchor=west] at (-4,1.05) {\textbf{Baseline Conformer}\quad 16 distinct blocks, one pass};
   \frontdec{0}{16}
-  \seg{0}{4}{0}{plainfill}{4 blocks}
-  \seg{4}{10}{0}{plainfill}{6 blocks}
-  \seg{10}{16}{0}{plainfill}{6 blocks}
-  \tap{4}{0}{tapon} \tap{10}{0}{tapon} \tap{16}{0}{tapon}
+  \seg{0}{4}{0}{plainfill}{Blocks 1--4}
+  \seg{4}{10}{0}{plainfill}{Blocks 5--10}
+  \seg{10}{16}{0}{plainfill}{Blocks 11--16}
+  \foreach \x in {4,10,16} {\tap{\x}{0}{tapon}}
 
-  % one loop, with what the later rows of the loops table add between the passes
-  \node[anchor=west] at (-4.0,-1.05) {\textbf{Loop}, $4 + 8 \times 3 + 4$: the same 16 blocks, 32 block applications};
+  \node[anchor=west] at (-4,-1.05) {\textbf{One loop}\quad 8 shared blocks, 3 passes};
   \frontdec{-2.5}{32}
-  \seg{0}{4}{-2.5}{plainfill}{prelude\\4 blocks}
-  \seg{4}{12}{-2.5}{loopblue!22}{loop body, 8 blocks: pass 1}
-  \seg{12}{20}{-2.5}{loopblue!22}{the same 8 blocks: pass 2}
-  \seg{20}{28}{-2.5}{loopblue!22}{the same 8 blocks: pass 3}
-  \seg{28}{32}{-2.5}{plainfill}{coda\\4 blocks}
-  \tap{4}{-2.5}{tapon} \tap{12}{-2.5}{tapopt} \tap{20}{-2.5}{tapopt} \tap{28}{-2.5}{tapon} \tap{32}{-2.5}{tapon}
-  \foreach \x in {4, 12, 20, 28}
-    \draw[flow, draw=fbgreen, line width=0.9pt, rounded corners=2pt] (\x+0.3,-2.77) -- (\x+1.1,-2.77) -- (\x+1.1,-2.52);
-  \draw[flow, draw=injyellow, line width=0.9pt, rounded corners=2pt] (3.8,-1.78) -- (3.8,-1.45) -- (20.2,-1.45) -- (20.2,-1.76);
-  \draw[flow, draw=injyellow, line width=0.9pt] (12.2,-1.45) -- (12.2,-1.76);
-  \foreach \x/\p in {6.3/1, 14.3/2, 22.3/3} {
-    \draw[flow, draw=embmagenta, line width=0.9pt] (\x,-2.9) -- (\x,-2.52);
-    \node[font=\scriptsize, anchor=west, inner sep=1.5pt] at (\x,-2.76) {$e_\p$};}
+  \seg{0}{4}{-2.5}{plainfill}{Prelude\\Blocks 1--4}
+  \foreach \x/\p in {4/1,12/2,20/3}{
+    \seg{\x}{\x+8}{-2.5}{loopblue!22}{Blocks 5--12\\Pass \p}}
+  \seg{28}{32}{-2.5}{plainfill}{Coda\\Blocks 13--16}
+  \foreach \x in {4,28,32} {\tap{\x}{-2.5}{tapon}}
+  \foreach \x in {12,20} {\tap{\x}{-2.5}{tapopt}}
+  \loopgroup{4}{8}{-2.5}{}
+  \feedbackarrow{28}{-2.5}
 
-  % two loops
-  \node[anchor=west] at (-4.0,-3.75) {\textbf{Two loops}, $4 + 4 \times 3 + 4 \times 3 + 4$: the same 16 blocks, 32 block applications};
-  \frontdec{-4.8}{32}
-  \seg{0}{4}{-4.8}{plainfill}{prelude\\4 blocks}
-  \seg{4}{8}{-4.8}{loopblue!22}{loop 1\\pass 1}
-  \seg{8}{12}{-4.8}{loopblue!22}{pass 2}
-  \seg{12}{16}{-4.8}{loopblue!22}{pass 3}
-  \seg{16}{20}{-4.8}{looporange!24}{loop 2\\pass 1}
-  \seg{20}{24}{-4.8}{looporange!24}{pass 2}
-  \seg{24}{28}{-4.8}{looporange!24}{pass 3}
-  \seg{28}{32}{-4.8}{plainfill}{coda\\4 blocks}
-  \tap{4}{-4.8}{tapon} \tap{16}{-4.8}{tapon} \tap{28}{-4.8}{tapon} \tap{32}{-4.8}{tapon}
-  \tap{8}{-4.8}{tapopt} \tap{12}{-4.8}{tapopt} \tap{20}{-4.8}{tapopt} \tap{24}{-4.8}{tapopt}
+  \node[anchor=west] at (-4,-3.56) {\textbf{Two loops}\quad 4 shared blocks per loop, 3 passes each};
+  \frontdec{-5.0}{32}
+  \seg{0}{4}{-5.0}{plainfill}{Prelude\\Blocks 1--4}
+  \foreach \x/\p in {4/1,8/2,12/3}{
+    \seg{\x}{\x+4}{-5.0}{loopblue!22}{Blocks 5--8\\Pass \p}}
+  \foreach \x/\p in {16/1,20/2,24/3}{
+    \seg{\x}{\x+4}{-5.0}{looporange!24}{Blocks 9--12\\Pass \p}}
+  \seg{28}{32}{-5.0}{plainfill}{Coda\\Blocks 13--16}
+  \foreach \x in {4,16,28,32} {\tap{\x}{-5.0}{tapon}}
+  \foreach \x in {8,12,20,24} {\tap{\x}{-5.0}{tapopt}}
+  \loopgroup{4}{4}{-5.0}{^{(1)}}
+  \loopgroup{16}{4}{-5.0}{^{(2)}}
+  \feedbackarrow{28}{-5.0}
 
   % legend
   \path[tapon] (22.4,0.78) circle[radius=2.1pt];
-  \node[anchor=west, text=inktwo] at (22.9,0.78) {CTC loss after this many block applications};
+  \node[anchor=west, text=inktwo] at (22.9,0.78) {CTC loss in the base configuration};
   \path[tapopt] (22.4,0.36) circle[radius=2.1pt];
-  \node[anchor=west, text=inktwo] at (22.9,0.36) {CTC loss only with ``CTC after every pass''};
-  \path[seg=loopblue!22] (22.0,-0.21) rectangle (22.8,0.09);
-  \node[anchor=west, text=inktwo] at (22.9,-0.06) {same color: the same blocks, shared parameters};
+  \node[anchor=west, text=inktwo] at (22.9,0.36) {Additional CTC loss for per-pass supervision};
+  \path[fill=loopblue!22] (22.05,-0.19) rectangle (22.37,0.07);
+  \path[fill=looporange!24] (22.43,-0.19) rectangle (22.75,0.07);
+  \node[anchor=west, text=inktwo] at (22.9,-0.06) {Shared weights within each colored group};
   \draw[flow, draw=fbgreen, line width=0.9pt] (22.0,-0.48) -- (22.8,-0.48);
-  \node[anchor=west, text=inktwo] at (22.9,-0.48) {self-conditioning: the CTC prediction, fed back};
+  \node[anchor=west, text=inktwo] at (22.9,-0.48) {Self-conditioning (CTC probabilities)};
   \draw[flow, draw=injyellow, line width=0.9pt] (22.0,-0.90) -- (22.8,-0.90);
-  \node[anchor=west, text=inktwo] at (22.9,-0.90) {prelude injection: the prelude output again};
+  \node[anchor=west, text=inktwo] at (22.9,-0.90) {Prelude injection (scaled loop input)};
   \draw[flow, draw=embmagenta, line width=0.9pt] (22.0,-1.32) -- (22.8,-1.32);
-  \node[anchor=west, text=inktwo] at (22.9,-1.32) {pass embedding: one vector per pass};
+  \node[anchor=west, text=inktwo] at (22.9,-1.32) {Pass embedding (learned vector)};
 \end{tikzpicture}

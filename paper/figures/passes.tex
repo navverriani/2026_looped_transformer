@@ -1,17 +1,17 @@
 % what is added to the input of a pass: self-conditioning, prelude injection, pass embedding
-\begin{tikzpicture}[x=1cm, y=1cm, font=\footnotesize, text=ink]
-  \node (in) at (0,0) {$h_{p-1}$};
+\begin{tikzpicture}[x=1cm, y=0.86cm, font=\footnotesize, text=ink]
+  \node (in) at (0,0) {$H_{p-1}$};
   \node[circle, draw=inktwo, line width=0.6pt, inner sep=0.5pt] (sum) at (4.5,0) {$+$};
   \node[box, fill=loopblue!22, draw=none, minimum height=0.85cm] (body) at (6.2,0) {loop body\\pass $p$};
-  \node (out) at (7.9,0) {$h_p$};
+  \node (out) at (7.9,0) {$H_p$};
   \draw[flow] (in) -- (sum);
-  \draw[flow] (sum) -- (body);
+  \draw[flow] (sum) -- node[midway, below, inner sep=1pt] {$U_p$} (body);
   \draw[flow] (body) -- (out);
   \draw[flow, rounded corners=4pt, densely dashed] (out) -- (7.9,-2.35) -- node[above, text=inktwo, font=\scriptsize] {next pass} (0,-2.35) -- (in);
 
   % self-conditioning
-  \node[box, draw=fbgreen, line width=0.8pt, font=\scriptsize] (ctc) at (1.75,-1.25) {shared CTC output\\layer, softmax};
-  \node[box, draw=fbgreen, line width=0.8pt, font=\scriptsize] (proj) at (3.55,-1.25) {linear};
+  \node[box, draw=fbgreen, line width=0.8pt, font=\scriptsize] (ctc) at (1.75,-1.25) {shared CTC head\\+ softmax};
+  \node[box, draw=fbgreen, line width=0.8pt, font=\scriptsize] (proj) at (3.55,-1.25) {$W$};
   \path[fill=inktwo] (0.75,0) circle[radius=1.2pt];
   \draw[flow, draw=fbgreen, rounded corners=3pt] (0.75,0) -- (0.75,-0.72) -- (ctc.north -| 0.75,0);
   \draw[flow, draw=fbgreen] (ctc) -- (proj);
@@ -20,7 +20,7 @@
   \node[font=\scriptsize, anchor=west] at (2.25,-0.62) {self-conditioning};
 
   % prelude injection and pass embedding
-  \node[align=center, font=\scriptsize] (inj) at (3.2,1.15) {prelude injection\\$\alpha \cdot h_0$, \ $p \geq 2$};
+  \node[align=center, font=\scriptsize] (inj) at (3.2,1.15) {prelude injection\\$\alpha \cdot H_0$, \ $p \geq 2$};
   \node[align=center, font=\scriptsize] (emb) at (5.9,1.15) {pass embedding\\$e_p$};
   \draw[flow, draw=injyellow, line width=0.9pt] (inj.south) -- (sum);
   \draw[flow, draw=embmagenta, line width=0.9pt] (emb.south) -- (sum);
