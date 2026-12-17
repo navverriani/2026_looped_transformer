@@ -41,10 +41,12 @@ class LoopEncoder(ConformerEncoder):
         init=None,
         backprop_passes=None,
         feedback_noise=None,
+        feedback_commit=False,
         **kwargs,
     ):
         opts = dict(injection=injection, feedback=feedback, clock=clock, film=film, pass_embedding=pass_embedding)
-        opts.update(pass_norm=pass_norm, init=init, backprop_passes=backprop_passes, feedback_noise=feedback_noise)
+        opts.update(pass_norm=pass_norm, init=init, backprop_passes=backprop_passes)
+        opts.update(feedback_noise=feedback_noise, feedback_commit=feedback_commit)
         layers = functools.partial(LoopLayers, groups=groups, **opts)
         super().__init__(in_dim, out_dim, num_layers=sum(n for n, _ in groups), sequential=layers, **kwargs)
         self.final_layer_norm = make_norm(norm, self.out_dim) if norm else None
@@ -83,6 +85,7 @@ class LoopLayers(rf.Module):
         init=None,
         backprop_passes=None,
         feedback_noise=None,
+        feedback_commit=False,
     ):
         super().__init__()
         layers = list(layers)
@@ -101,6 +104,9 @@ class LoopLayers(rf.Module):
         # "mask" or "sample", see noisy_probs. In recog only with the config option looped_feedback_noise
         assert feedback_noise in (None, "mask", "sample") and (not feedback_noise or self.every_pass)
         self.feedback_noise = feedback_noise
+        # feed back the hard label of confident frames, see commit_probs. In training and recog
+        assert not feedback_commit or self.every_pass
+        self.feedback_commit = feedback_commit
         inner = None if self.every_pass else feedback
         opts = dict(injection=injection, feedback=inner, clock=clock, film=film, pass_embedding=pass_embedding)
         self.init = opts["init"] = init
@@ -150,12 +156,19 @@ class LoopLayers(rf.Module):
         return x, i
 
     def pass_feedback(self, x, k):
-        # feedback k = 0, ..., n - 1, the noise level falls linearly from 1 to 0
+        # feedback k = 0, ..., n - 1. The noise level falls linearly from 1 to 0,
+        # the confidence to commit a frame from 1 - 1 / n to 0, so the last feedback is all hard
         n = sum(self.passes) - 1
         noise = self.feedback_noise if self.feedback_noise and use_feedback_noise() else None
-        if not noise:
+        if not noise and not self.feedback_commit:
             return self.feedback(x)
-        return self.feedback(x, lambda probs: noisy_probs(probs, 1.0 - k / max(n - 1, 1), kind=noise))
+
+        def change(probs):
+            if self.feedback_commit:
+                probs = commit_probs(probs, 1.0 - (k + 1) / n)
+            return noisy_probs(probs, 1.0 - k / max(n - 1, 1), kind=noise) if noise else probs
+
+        return self.feedback(x, change)
 
 
 def use_feedback_noise():
@@ -179,6 +192,16 @@ def noisy_probs(probs, level, *, kind):
         return rf.where(noisy, 0.0, probs)
     gumbel = -rf.log(-rf.log(rf.random_uniform(probs.dims, minval=1e-20, **opts)))
     return rf.where(noisy, one_hot_argmax(rf.safe_log(rf.cast(probs, "float32")) + gumbel, dim, probs.dtype), probs)
+
+
+def commit_probs(probs, threshold):
+    """
+    :param probs: {..., labels}
+    :param threshold: frames with at least this max probability get the one-hot of their best label
+    """
+    dim = probs.feature_dim
+    confident = rf.reduce_max(probs, axis=dim) >= threshold
+    return rf.where(confident, one_hot_argmax(probs, dim, probs.dtype), probs)
 
 
 def one_hot_argmax(scores, dim, dtype):

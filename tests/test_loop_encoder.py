@@ -11,7 +11,7 @@ from returnn.frontend.decoder.transformer import FeedForwardGated, TransformerDe
 from returnn.frontend.encoder.conformer import ConformerConvSubsample, ConformerEncoder, ConformerEncoderLayer
 from returnn.frontend.encoder.transformer import TransformerEncoderLayer
 
-from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder, LoopLayers, loop_ctc_layers, noisy_probs
+from looped_transformer_2026.encoder import FinalNormEncoder, LoopEncoder, LoopLayers, commit_probs, loop_ctc_layers, noisy_probs
 from looped_transformer_2026.looped_encoder import LoopedConformerEncoder, attach_posterior_feedback
 from test_looped_encoder import seq_lens_dim, batch_dim
 
@@ -451,7 +451,41 @@ def test_feedback_noise_schedule():
     assert recorded_feedback(True) == [None] * 6
 
 
-@pytest.mark.parametrize("opts", [dict(feedback_noise="mask"), dict(feedback_noise="sample")])
+@pytest.mark.parametrize("packed", [False, True])
+def test_commit_probs(packed):
+    probs, time = frame_probs(packed)
+    p = frames(probs, time)
+    hard = torch.nn.functional.one_hot(p.argmax(-1), 10).float()
+    out = commit_probs(probs, 0.4)
+    assert rf.is_packed(out) == packed
+    confident = p.max(-1).values >= 0.4
+    assert 0 < confident.sum() < len(confident)
+    assert torch.equal(frames(out, time), torch.where(confident[:, None], hard, p))
+    assert torch.equal(frames(commit_probs(probs, 0.0), time), hard)
+
+
+def test_feedback_commit_schedule():
+    time = Dim(101, name="time")
+    best = torch.linspace(0.0, 1.0, 101)[:, None]
+    raw = torch.cat([best, (1.0 - best).expand(101, 9) / 9], dim=1)
+    probs = rf.convert_to_tensor(raw, dims=[time, vocab], feature_dim=vocab)
+    for train in (True, False):
+        counts = []
+        for change in recorded_feedback(train, feedback_commit=True):
+            counts.append((change(probs).raw_tensor.max(-1).values == 1.0).sum().item())
+        assert counts[-1] == 101 and counts == sorted(counts) and len(set(counts)) > 3
+        assert counts[0] == (raw.max(-1).values >= 1.0 - 1.0 / 6).sum()
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        dict(feedback_noise="mask"),
+        dict(feedback_noise="sample"),
+        dict(feedback_commit=True),
+        dict(feedback_noise="mask", feedback_commit=True),
+    ],
+)
 def test_aed_train_step_feedback_change(opts):
     aux = [1, 3, 5, 6]
     with global_config_ctx(Config({"aux_loss_layers": aux})):
