@@ -144,7 +144,7 @@ class FixedAlignmentDataset(DatasetConfig):
         vocab = self.train_vocab if training and self.train_vocab is not None else self.vocab
         num_labels = self.vocab.get_num_classes()
 
-        # no delay here (framewise_training shifts the fixed alignment by the decoder's delay_frames)
+        # no delay here (dsm_training shifts the fixed alignment by the decoder's delay_frames)
         postprocessor = CtcAlignmentPostprocessorV1(
             vocab_options=vocab.get_opts(),
             sample_rate=self.sample_rate,
