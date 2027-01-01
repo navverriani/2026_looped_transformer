@@ -11,8 +11,12 @@ from i6_experiments.users.sheremeta.datasets.fixed_alignment import (
     ALIGNMENT_KEY,
     AUDIO_KEY,
 )
-from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.configs import config_96gb_bf16_accgrad1
-from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.optim_ext.muon import Muon
+from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.configs import (
+    config_96gb_bf16_accgrad1,
+)
+from i6_experiments.users.zeyer.experiments.exp2024_04_23_baselines.optim_ext.muon import (
+    Muon,
+)
 from i6_experiments.users.sheremeta.nn_rf.decoder.cached_self_attention import (
     CachedRotaryPosCausalSelfAttention,
 )
@@ -44,7 +48,9 @@ model_aed_dec6 = {
         model_dim=1024,
         norm=rf.build_dict(rf.RMSNorm),
         ff=rf.build_dict(FeedForwardGated),
-        layer_opts=dict(self_att=rf.build_dict(rf.RotaryPosCausalSelfAttention, with_bias=False)),
+        layer_opts=dict(
+            self_att=rf.build_dict(rf.RotaryPosCausalSelfAttention, with_bias=False)
+        ),
         dropout=0.0,
         att_dropout=0.0,
     ),
@@ -93,6 +99,7 @@ frontend_ds6 = rf.build_dict(
     pool_sizes=[(1, 2)],
     strides=[(1, 1), (3, 1), (2, 1)],
 )
+
 enc_conformer_l16 = rf.build_dict(
     ConformerEncoder,
     input_layer=frontend_ds6,
@@ -103,16 +110,22 @@ enc_conformer_l16 = rf.build_dict(
     input_dropout=0.0,
     encoder_layer=rf.build_dict(
         ConformerEncoderLayer,
-        ff=rf.build_dict(ConformerPositionwiseFeedForward, activation=rf.build_dict(rf.relu_square), with_bias=False),
+        ff=rf.build_dict(
+            ConformerPositionwiseFeedForward,
+            activation=rf.build_dict(rf.relu_square),
+            with_bias=False,
+        ),
         self_att=rf.build_dict(PartialRotaryPosSelfAttention, rope_fraction=0.5),
         num_heads=8,
     ),
 )
+
 enc_loop_conformer = {
     **{k: v for k, v in enc_conformer_l16.items() if k != "num_layers"},
     "class": rf.build_dict(LoopEncoder)["class"],
     "groups": [(4, 1), (8, 3), (4, 1)],
 }
+
 enc_trafopp_l16 = rf.build_dict(
     FinalNormEncoder,
     input_layer=frontend_ds6,
@@ -130,6 +143,7 @@ enc_trafopp_l16 = rf.build_dict(
         num_heads=8,
     ),
 )
+
 config_aed_packed_muon = dict_update_deep(
     config_96gb_bf16_accgrad1,
     {
@@ -145,7 +159,10 @@ config_aed_packed_muon = dict_update_deep(
         "max_seq_length_default_input": 19.5 * _raw_sample_rate,
         "packed_tensors": True,
         "batch_size": None,
-        "packed_batch_size": {"data": 16_640 * 6 * _batch_size_factor, "classes": 4_352},
+        "packed_batch_size": {
+            "data": 16_640 * 6 * _batch_size_factor,
+            "classes": 4_352,
+        },
         "max_seqs": 128,
         "torch_cuda_graph": {
             "batch_size_bound": 128,
@@ -190,7 +207,11 @@ config_dsm_packed_muon = {
 
 _loquacious_packed = {"audio": 16_640 * 6 * _batch_size_factor, "text": 3_946}
 config_aed_packed_muon_loquacious = {
-    **dict_update_deep(config_aed_packed_muon, None, ["__train_audio_preprocess", "speed_pert_discrete_values"]),
+    **dict_update_deep(
+        config_aed_packed_muon,
+        None,
+        ["__train_audio_preprocess", "speed_pert_discrete_values"],
+    ),
     "max_seq_length_default_target": None,
     "packed_batch_size": _loquacious_packed,
     "max_seqs": 197,
