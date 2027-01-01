@@ -27,7 +27,7 @@ _NUM_ALIGNMENT_LABELS = 18
 _ROTARY: Dict[str, Any] = dict(
     norm=rf.RMSNorm,
     ff=FeedForwardGated,
-    self_att=rf.build_dict(CachedRotaryPosCausalSelfAttention, with_bias=False),
+    self_att=rf.build_dict(CachedRotaryPosCausalSelfAttention, with_bias=True),
     pos_enc=None,
 )
 
@@ -66,8 +66,9 @@ def _transformer(**options: Any) -> Dict[str, Any]:
     )
 
 
-def _decoder(**options: Any) -> DsmDecoder:
+def _decoder(*, label_embedding_scale: float = 1.0, **options: Any) -> DsmDecoder:
     """
+    :param label_embedding_scale: the factor on the embedded previous alignment label
     :param options: options of the Transformer decoder besides its sizes
     :return: a DSM decoder whose blank is the last alignment label. Every call with the same options builds the same
         parameters.
@@ -80,16 +81,29 @@ def _decoder(**options: Any) -> DsmDecoder:
         chunk_size=0,
         eoc_idx=_NUM_ALIGNMENT_LABELS - 1,
         transformer=_transformer(**options),
+        label_embedding_scale=label_embedding_scale,
     )
 
 
-def _model(delay_frames: int) -> StreamingModel:
+def _model(
+    delay_frames: int,
+    *,
+    dec_aux_layers: Sequence[int] = (),
+    aux_ctc_layers: Sequence[int] = (),
+    bos_idx: int = 0,
+    logits_with_bias: bool = False,
+) -> StreamingModel:
     """
     :param delay_frames: the alignment delay in frames
+    :param dec_aux_layers: the decoder layers that get an auxiliary decoder head
+    :param aux_ctc_layers: the encoder layers that get an auxiliary CTC head
+    :param bos_idx: the index of the BOS label
+    :param logits_with_bias: whether the output projection of every decoder head has a bias
     :return: a DSM with a small Conformer encoder of two layers and a DSM decoder with the rotary position encoding
     """
     small = {"input_layer.out_dims": [4, 4, 4], "num_layers": 2, "out_dim": _ENC_DIM, "encoder_layer.num_heads": _HEADS}
-    decoder = rf.build_dict(DsmDecoder, transformer=_transformer(**_ROTARY), delay_frames=delay_frames)
+    transformer = _transformer(dec_aux_layers=list(dec_aux_layers), logits_with_bias=logits_with_bias, **_ROTARY)
+    decoder = rf.build_dict(DsmDecoder, transformer=transformer, delay_frames=delay_frames)
     rf.set_random_seed(0)
 
     return StreamingModel(
@@ -97,6 +111,8 @@ def _model(delay_frames: int) -> StreamingModel:
         chunk_size=0,
         enc_build_dict=dict_update_deep(enc_conformer_l16, small),
         dec_build_dict=decoder,
+        enc_aux_logits=aux_ctc_layers,
+        bos_idx=bos_idx,
     )
 
 
@@ -147,7 +163,7 @@ def test_the_decoder_stepped_over_the_frames_gives_the_logits_of_its_call_over_a
 
 def test_the_logits_are_those_of_the_transformer_decoder_on_the_sum_at_the_decoder_input() -> None:
     # the Transformer decoder scales the sum at the decoder input
-    decoder = _decoder(input_embedding_scale=2.0, **_ROTARY)
+    decoder = _decoder(label_embedding_scale=3.0, input_embedding_scale=2.0, **_ROTARY)
     transformer, adapter = decoder.transformer, decoder.adapter
     vocab_dim, encoder_dim, model_dim = transformer.target_dim, adapter.in_dim, transformer.model_dim
     batch_dim = Dim(3, name="batch")
@@ -159,11 +175,12 @@ def test_the_logits_are_those_of_the_transformer_decoder_on_the_sum_at_the_decod
     assert adapter.bias is not None
 
     with torch.no_grad():
-        # the embedded previous alignment label plus the encoder frame after the adapter
+        # the factor is on the embedded previous alignment label and not on the encoder frame after the adapter
         matrix = transformer.text_embedding.weight.copy_compatible_to_dims_raw([vocab_dim, model_dim])
         weight = adapter.weight.copy_compatible_to_dims_raw([encoder_dim, model_dim])
         bias = adapter.bias.copy_compatible_to_dims_raw([model_dim])
-        summed = rf.convert_to_tensor(matrix[labels_raw] + frames_raw @ weight + bias, dims=[*out_dims[:2], model_dim])
+        summed_raw = 3.0 * matrix[labels_raw] + frames_raw @ weight + bias
+        summed = rf.convert_to_tensor(summed_raw, dims=[*out_dims[:2], model_dim])
         want, _hidden, _aux = transformer(summed, spatial_dim=time_dim)
 
         state = decoder.default_initial_state(batch_dims=[batch_dim])
@@ -171,6 +188,36 @@ def test_the_logits_are_those_of_the_transformer_decoder_on_the_sum_at_the_decod
 
     got_raw, want_raw = got.copy_compatible_to_dims_raw(out_dims), want.copy_compatible_to_dims_raw(out_dims)
     torch.testing.assert_close(got_raw, want_raw, rtol=1e-5, atol=1e-5)
+
+
+def test_the_call_with_the_auxiliary_decoder_heads_gives_the_logits_of_every_decoder_head() -> None:
+    decoder = _decoder(label_embedding_scale=3.0, dec_aux_layers=[1], **_ROTARY)
+    transformer = decoder.transformer
+    vocab_dim, encoder_dim = transformer.target_dim, decoder.adapter.in_dim
+    batch_dim = Dim(3, name="batch")
+    time_dim = _time_dim(batch_dim, [6, 6, 6])
+    labels_raw, frames_raw = torch.randint(_NUM_ALIGNMENT_LABELS, (3, 6)), torch.randn(3, 6, _ENC_DIM)
+    labels = rf.convert_to_tensor(labels_raw, dims=[batch_dim, time_dim], sparse_dim=vocab_dim)
+    frames = rf.convert_to_tensor(frames_raw, dims=[batch_dim, time_dim, encoder_dim])
+    out_dims = [batch_dim, time_dim, vocab_dim]
+
+    with torch.no_grad():
+        got, got_aux = decoder.call_with_aux(labels, frames, spatial_dim=time_dim)
+
+        # the final decoder head as in the call from the decoder state before the first alignment step
+        state = decoder.default_initial_state(batch_dims=[batch_dim])
+        want, _state = decoder(labels, frames, spatial_dim=time_dim, state=state)
+
+        # the auxiliary decoder head on the output of its layer
+        decoder_input = 3.0 * transformer.embed_labels(labels) + decoder.adapter(frames)
+        _hidden, layer_outputs = transformer.hidden(decoder_input, spatial_dim=time_dim, with_aux=True)
+        want_aux = transformer.aux_logits(1, layer_outputs[1])
+
+    assert list(got_aux) == [1]
+    for name, got_logits, want_logits in (("final", got, want), ("auxiliary", got_aux[1], want_aux)):
+        got_raw = got_logits.copy_compatible_to_dims_raw(out_dims)
+        want_raw = want_logits.copy_compatible_to_dims_raw(out_dims)
+        torch.testing.assert_close(got_raw, want_raw, rtol=1e-5, atol=1e-5, msg=f"{name} decoder head")
 
 
 def test_the_greedy_decoding_of_the_dsm_runs_on_the_dsm_decoder() -> None:
